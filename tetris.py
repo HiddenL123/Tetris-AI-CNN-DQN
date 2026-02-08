@@ -6,6 +6,7 @@ import itertools
 from PIL import Image
 import torch
 
+
 KICKS = {
     0: {  # I-piece
         (0, 90): [(0, 0), (-2, 0), (1, 0), (-2, -1), (1, 2)],
@@ -415,9 +416,6 @@ class Tetris:
             # cannot fall further
             # start new round
             self._new_round(piece_fall=True)
-            if self.game_over:
-                self.score -= 2
-                self.round_score -= 2
         return self.game_over
 
     def hard_drop(self, pos, rotation, render=False):
@@ -435,9 +433,6 @@ class Tetris:
         self.current_pos[1] -= 1
         # start new round
         reg_score, damage_score = self._new_round(piece_fall=True)
-        if self.game_over:
-            reg_score -= 2
-            damage_score -= 2
         if render:
             self.render(wait_key=True)
         return reg_score, damage_score, self.game_over
