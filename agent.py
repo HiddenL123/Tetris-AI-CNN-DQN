@@ -129,9 +129,9 @@ class DQNAgent:
         """
         return self.model.predict(state, device=self.device)
 
-    def best_state(self, states: ValuesView[List[int]], exploration=False) -> List[int]:
+    def best_state(self, states_action: ValuesView[List[int]], exploration=False) -> List[int]:
         """Returns the best state for a given collection of states"""
-        states_list = list(states)
+        states_list = list(states_action)
         
         # Non-exploration mode: pure greedy
         if not exploration:
@@ -170,98 +170,71 @@ class DQNAgent:
         
         # Determine state format from first batch item
         sample_state = batch[0][1]  # next_state from first sample
-        is_tuple_state = isinstance(sample_state, (tuple, list)) and len(sample_state) == 2
         
-        if is_tuple_state:
-            # -------- unpack batch --------
-            boards = torch.tensor(
-                [x[0][0] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            ).unsqueeze(1)
+        # -------- unpack batch --------
+        boards = torch.tensor(
+            [x[0][0] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(1)
 
-            scalars = torch.tensor(
-                [x[0][1] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            )
+        scalars = torch.tensor(
+            [x[0][1] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        )
 
-            next_boards = torch.tensor(
-                [x[1][0] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            ).unsqueeze(1)
+        actions = torch.tensor(
+            [x[0][2] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        )
 
-            next_scalars = torch.tensor(
-                [x[1][1] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            )
+        next_boards = torch.tensor(
+            [x[1][0] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(1)
 
-            rewards = torch.tensor(
-                [x[2] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            ).unsqueeze(1)
+        next_scalars = torch.tensor(
+            [x[1][1] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        )
 
-            dones = torch.tensor(
-                [x[3] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            ).unsqueeze(1)
+        next_actions = torch.tensor(
+            [x[1][2] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        )
 
-            n_steps = torch.tensor(
-                [x[4] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            ).unsqueeze(1)
+        rewards = torch.tensor(
+            [x[2] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(1)
 
-            # -------- compute targets --------
-            with torch.no_grad():
-                next_values = self.model.forward(next_boards, next_scalars)
-                targets = rewards + (1.0 - dones) * (self.discount ** n_steps) * next_values
+        dones = torch.tensor(
+            [x[3] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(1)
 
-            # -------- forward + loss --------
-            self.model.train()
-            predictions = self.model.forward(boards, scalars)
-        else:
-            # -------- flat state version --------
-            states = torch.tensor(
-                [x[0] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            )
+        n_steps = torch.tensor(
+            [x[4] for x in batch],
+            dtype=torch.float32,
+            device=self.device
+        ).unsqueeze(1)
 
-            next_states = torch.tensor(
-                [x[1] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            )
+        # -------- compute targets --------
+        with torch.no_grad():
+            next_values = self.model.forward(next_boards, next_scalars, next_actions)
+            targets = rewards + (1.0 - dones) * (self.discount ** n_steps) * next_values
 
-            rewards = torch.tensor(
-                [x[2] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            ).unsqueeze(1)
-
-            dones = torch.tensor(
-                [x[3] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            ).unsqueeze(1)
-
-            n_steps = torch.tensor(
-                [x[4] for x in batch],
-                dtype=torch.float32,
-                device=self.device
-            ).unsqueeze(1)
-
-            with torch.no_grad():
-                next_values = self.model.forward(next_states)
-                targets = rewards + (1.0 - dones) * (self.discount ** n_steps) * next_values
-
-            self.model.train()
-            predictions = self.model.forward(states)
+        # -------- forward + loss --------
+        self.model.train()
+        predictions = self.model.forward(boards, scalars, actions)
+        
         # -------- TD error (per-sample) --------
         td_errors = (predictions - targets).detach().abs().squeeze()
 

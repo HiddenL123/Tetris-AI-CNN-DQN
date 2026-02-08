@@ -8,7 +8,7 @@ from statistics import mean
 from logs import CustomTensorBoard
 from tqdm import tqdm
 
-from model import QNetwork, LargeModel
+from model import QNetwork, DuelingDQNModel
 
 class AgentConf:
     def __init__(self, resume_from_checkpoint: Optional[str] = None, resume_step: Optional[int] = None):
@@ -42,7 +42,7 @@ stats = {
 
 def calc_reward(r1_line, r2_damage, done, env, step):
     """Calculate reward based on lines cleared, damage sent, and game over."""
-    return r1_line + (-0.02 * max(env._height(env.board)[1] - 4, 0))* step/conf.total_steps
+    return ((r1_line + r2_damage)+(-0.05 * max(env._height(env.board)[1] - 4, 0)**2)* (conf.total_steps-step + conf.total_steps/10)/conf.total_steps)/100 - done * 1
     
 
 # Run dqn with Tetris
@@ -96,7 +96,7 @@ def dqn(conf: AgentConf):
                      mem_size=conf.mem_size, replay_start_size=conf.replay_start_size, #replay
                      discount=conf.discount,
                      epsilon_val =conf.epsilon_val,
-                     model = LargeModel(board_dim=(10, 20), scalar_feature_dim=14), update_target_every=conf.update_target_every,
+                     model = DuelingDQNModel(board_dim=(10, 20), scalar_feature_dim=14, action_feature_dim=5), update_target_every=conf.update_target_every,
                      loaded_step=loaded_step, loaded_epsilon_val = loaded_epsilon_val
                      )
 
@@ -131,6 +131,8 @@ def dqn(conf: AgentConf):
     else:
         start_step = 0
         steps_wrapped = tqdm(range(conf.total_steps))
+
+    last_action = (-1, -1, -1, 0)
 
     for i, _ in enumerate(steps_wrapped):
         global_step = start_step + i if conf.resume_from_checkpoint and resume_step is not None else i

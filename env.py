@@ -11,7 +11,7 @@ class DQNEnv(Tetris):
 
     def reset(self):
         super().reset()
-        return self._get_board_props(self.board)
+        return self._get_board_props(self.board, (-1, -1, -1, -1, 0))
     
     def _number_of_holes(self, board):
         """Number of holes in the board (empty square with at least one block above it)"""
@@ -57,7 +57,7 @@ class DQNEnv(Tetris):
 
         return sum_height, max_height, min_height
 
-    def _get_board_props(self, board, last_move = "Default", future_props = None) -> List[int]:
+    def _get_board_props(self, board, action = (-1, -1, -1, -1, 0), last_move = "Default", future_props = None) -> List[int]:
         """Get properties of the board"""
         lines, damage, board = self._clear_lines(board, last_move = last_move)
         holes = self._number_of_holes(board)
@@ -95,7 +95,9 @@ class DQNEnv(Tetris):
                 # Valid move
                 if pos[1] >= 0:
                     board = self._add_piece_to_board(piece, pos)
-                    states[(tuple(pos), rotation)] = (self._get_board_props(board), self.get_moves(pos, rotation))
+                    states[(tuple(pos), rotation)] = (self._get_board_props(board), 
+                                                      self.get_moves(pos, rotation), 
+                                                      (pos[0], pos[1], rotation, self.garbage_queue[0] if self.garbage_queue else 0))
 
         return states
 
@@ -166,9 +168,12 @@ class intEnv(DQNEnv):
         while self.is_valid_position(piece, [initial_pos[0], initial_pos[1]+1]):
             initial_pos[1] += 1
         board, dead = self._simulate_placement(piece, initial_pos)
-        initial_state = self._get_board_props(board, last_move = self._get_last_move_type([' ']), future_props=future_props)
+        
+        initial_state = self._get_board_props(board, (initial_pos[0], initial_pos[1], start_rot, self.current_piece, self.garbage_queue[0] if self.garbage_queue else 0), 
+                                              last_move = self._get_last_move_type([' ']), future_props=future_props)
 
         states[(tuple(initial_pos), self.current_rotation)] = (initial_state, [" "])
+
         # Queue: (pos, rotation, move_sequence, depth)
         queue = deque([(start_pos, start_rot, [], 0)])
         
@@ -205,7 +210,8 @@ class intEnv(DQNEnv):
                         
                         # Only keep shortest path to each placement
                         if placement_key not in states or len(final_seq) < len(states[placement_key][1]):
-                            state = self._get_board_props(board, last_move = self._get_last_move_type(move_seq), future_props=future_props)
+                            state = self._get_board_props(board, (pos[0], pos[1], rot, piece_id, self.garbage_queue[0] if self.garbage_queue else 0), 
+                                                          last_move = self._get_last_move_type(move_seq), future_props=future_props)
                             states[(pos, rot)] = (state, final_seq)
             
             # === Explore neighboring states ===
@@ -352,7 +358,7 @@ class AdvEnv(intEnv):
 
     def reset(self):
         super().reset()
-        return self._get_board_props(self.board)
+        return self._get_board_props(self.board, (-1, -1, -1, -1, 0))
     
     def _get_future_props(self, hold_used = False):
         future_garbage = self.garbage_queue[0] if self.garbage_queue else 0
@@ -389,7 +395,7 @@ class AdvEnv(intEnv):
         garbage_total = sum(self.garbage_queue)
         return garbage, garbage_total
 
-    def _get_board_props(self, board, last_move = "Default", future_props = None):
+    def _get_board_props(self, board, action, last_move = "Default", future_props = None):
         """Get properties of the board as tuple (board_2d, scalar_features) for LargeModel."""
         lines, damage, board = self._clear_lines(board, last_move = last_move)
         holes = self._number_of_holes(board)
@@ -407,7 +413,7 @@ class AdvEnv(intEnv):
         board_2d = board[-20:]
         # Build scalar features: piece, hold, queue (5 items), damage, lines, holes, bumpiness, height, garbage_impending = 14 total
         scalar_features = [piece, hold] + queue + [damage, lines, holes, total_bumpiness, sum_height, garbage_impending, garbage_total]
-        return (board_2d, scalar_features)
+        return (board_2d, scalar_features, action)
 
     def get_state_size(self):
         """Size of the state"""
