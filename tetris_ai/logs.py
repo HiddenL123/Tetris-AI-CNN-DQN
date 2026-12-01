@@ -19,8 +19,10 @@ class CustomTensorBoard:
         """
         for category, values in stats.items():
             if isinstance(values, dict):
-                # This will put min, avg, max on SAME graph for the category
-                self.writer.add_scalars(category, values, step)
+                # add_scalars opens a separate writer/thread/directory per series.
+                # Use hierarchical tags in one event stream for all run metrics.
+                for name, value in values.items():
+                    self.writer.add_scalar(f"{category}/{name}", value, step)
             else:
                 # Single scalar
                 self.writer.add_scalar(category, values, step)

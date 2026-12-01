@@ -1,3 +1,10 @@
 __pycache__/
 *.py[cod]
 logs/*
+.build-tools/
+tetris_ai/native/*.dll
+tetris_ai/native/*.so
+tetris_ai/native/*.dylib
+tetris_ai/native/*.lib
+tetris_ai/native/*.pdb
+tetris_ai/native/*.exp

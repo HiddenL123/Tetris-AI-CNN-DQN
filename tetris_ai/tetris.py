@@ -2,9 +2,7 @@ import random
 
 import cv2
 import numpy as np
-import itertools
 from PIL import Image
-import torch
 
 
 KICKS = {
@@ -130,10 +128,10 @@ PIECE_MASK = [
 ]
 
 TSPIN_CHECK = {
-    0: ((0, 0), (0, 2), (2, 2), (2, 0)),
-    90: ((0, 2), (2, 2), (0, 2), (0, 0)),
-    180: ((2, 2), (2, 0), (0, 0), (0, 2)),
-    270: ((2, 0), (0, 0), (0, 2), (2, 2),)
+    0: ((0, 0), (2, 0), (2, 2), (0, 2)),
+    90: ((2, 0), (2, 2), (0, 2), (0, 0)),
+    180: ((0, 2), (2, 2), (0, 0), (2, 0)),
+    270: ((0, 0), (0, 2), (2, 0), (2, 2))
 }
 
 # Tetris game class
@@ -169,7 +167,7 @@ class Tetris:
         self.round_score = 0
         self.damage_score = 0
         self.round_damage_score = 0
-        Tetris.BOARD_HEIGHT += hidden_rows
+        self.BOARD_HEIGHT = 20 + hidden_rows
         self.hidden_rows = hidden_rows
         self.back_to_back = 0
 
@@ -179,11 +177,14 @@ class Tetris:
     def reset(self):
         """Resets the game, returning the current state"""
         self.game_step = 0
-        self.board = [[0] * Tetris.BOARD_WIDTH for _ in range(Tetris.BOARD_HEIGHT)]
+        self.back_to_back = 0
+        self.lines_cleared = 0
+        self.last_move = None
+        self.board = [[0] * Tetris.BOARD_WIDTH for _ in range(self.BOARD_HEIGHT)]
         self.game_over = False
         self.queue = []
         self.bag = list(range(len(TETROMINOS)))
-        random.shuffle(self.bag)
+        getattr(self, "piece_rng", random).shuffle(self.bag)
         for _ in range(Tetris.QUEUE_SIZE):
             self.queue.append(self.bag.pop(0))
         self._new_round(piece_fall=False)
@@ -206,7 +207,7 @@ class Tetris:
         piece = [np.add(x, self.current_pos) for x in piece]
         board = [x[:] for x in self.board]
         for x, y in piece:
-            if 0 <= y < Tetris.BOARD_HEIGHT and 0 <= x < Tetris.BOARD_WIDTH:
+            if 0 <= y < self.BOARD_HEIGHT and 0 <= x < Tetris.BOARD_WIDTH:
                 board[y][x] = Tetris.MAP_PLAYER
         return board
 
@@ -227,10 +228,14 @@ class Tetris:
         score = 0
         damage_score = 0
         if piece_fall:
+            self.hold_used = False
             # Update board and calculate score
             piece = self._get_rotated_piece(self.current_rotation)
             self.board = self._add_piece_to_board(piece, self.current_pos)
+            spin = self.check_t_spin(self.board, self.current_pos, self.current_rotation, self.current_piece, self.last_move)
             lines_cleared, damage, self.board = self._clear_lines(self.board)
+            self.lines_cleared += lines_cleared
+            self.back_to_back = int(lines_cleared == 4 or spin == "T Full") if lines_cleared else self.back_to_back
             score = 1 + (lines_cleared ** 2) * Tetris.BOARD_WIDTH
             damage_score = damage
             if scoring:
@@ -242,12 +247,13 @@ class Tetris:
         # Generate new bag with the pieces
         if len(self.bag) == 0:
             self.bag = list(range(len(TETROMINOS)))
-            random.shuffle(self.bag)
+            getattr(self, "piece_rng", random).shuffle(self.bag)
 
         self.current_piece = self.queue.pop(0)
         self.queue.append(self.bag.pop(0))
         self.current_pos = [3, 0]
         self.current_rotation = 0
+        self.last_move = None
 
         if not self.is_valid_position(self._get_rotated_piece(self.current_rotation), self.current_pos):
             self.game_over = True
@@ -256,13 +262,13 @@ class Tetris:
 
     def is_valid_position(self, piece, pos):
         """Check if there is a collision between the current piece and the board.
-        :returns: True, if the piece position is _invalid_, False, otherwise
+        :returns: True when every occupied cell is in bounds and collision-free
         """
         for x, y in piece:
             x += pos[0]
             y += pos[1]
             if x < 0 or x >= Tetris.BOARD_WIDTH \
-                    or y < 0 or y >= Tetris.BOARD_HEIGHT \
+                    or y < 0 or y >= self.BOARD_HEIGHT \
                     or self.board[y][x] == Tetris.MAP_BLOCK:
                 return False
         return True
@@ -327,17 +333,15 @@ class Tetris:
             board[y + pos[1]][x + pos[0]] = Tetris.MAP_BLOCK
         return board
 
-    def _clear_lines(self, board, last_move = "Default"):
+    def _clear_lines(self, board, last_move="Default", action=None):
         """Clears completed lines in a board"""
         # Check if lines can be cleared
         lines_to_clear = [index for index, row in enumerate(board) if sum(row) == Tetris.BOARD_WIDTH]
         t_spin = "No"
         if lines_to_clear:
-            t_spin = self.check_t_spin(board, self.current_pos, self.current_rotation, self.current_piece, last_move)
-            """if t_spin == "T Full":
-                print("T-SPIN detected!", lines_to_clear)
-            elif t_spin == "T Mini":
-                print("T-SPIN MINI detected")"""
+            pos, rot, piece = (self.current_pos, self.current_rotation, self.current_piece) if action is None else (action[:2], action[2], action[3])
+            t_spin = self.check_t_spin(board, pos, rot, piece, last_move)
+
             board = [row for index, row in enumerate(board) if index not in lines_to_clear]
             # Add new lines at the top
             for _ in lines_to_clear:
@@ -354,7 +358,7 @@ class Tetris:
             for i, coords in enumerate(TSPIN_CHECK[piece_rotation]):
                 x = piece_position[0] + coords[0]
                 y = piece_position[1] + coords[1]
-                if (y >= Tetris.BOARD_HEIGHT or x < 0 or x >= Tetris.BOARD_WIDTH or board[y][x] >= 1):
+                if (y < 0 or y >= self.BOARD_HEIGHT or x < 0 or x >= Tetris.BOARD_WIDTH or board[y][x] >= 1):
                     occupied += 1
                     if i < 2:
                         front_occupied +=1
@@ -425,7 +429,7 @@ class Tetris:
         # drop piece
         piece = self._get_rotated_piece(self.current_rotation)
         if not self.is_valid_position(piece, self.current_pos):
-            print("Invalid position for fast drop:", piece, self.current_pos)
+            raise ValueError("Cannot lock a piece from an invalid position")
         while self.is_valid_position(piece, self.current_pos):
             if render:
                 self.render(wait_key=True)
@@ -439,7 +443,7 @@ class Tetris:
     
     def hold_piece(self):
         if not self.hold_used:
-            if self.held_piece is None:
+            if self.held_piece == -1:
                 self.held_piece = self.current_piece
                 self._new_round(piece_fall=False)
             else:
@@ -464,7 +468,7 @@ class Tetris:
         img = palette[board]
         img = img[..., ::-1]  # Convert RRG to BGR (used by cv2)
         img = Image.fromarray(img, 'RGB')
-        img = img.resize((Tetris.BOARD_WIDTH * 25, Tetris.BOARD_HEIGHT * 25))
+        img = img.resize((Tetris.BOARD_WIDTH * 25, self.BOARD_HEIGHT * 25))
         img = np.array(img)
         cv2.putText(img, str(self.score), (22, 22), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 0), 1)
         cv2.imshow('image', np.array(img))
@@ -521,15 +525,3 @@ class Tetris:
 
 
 
-def window(seq, n=2):
-    """Returns a sliding window (of width n) over data from the iterable
-       s -> (s0,s1,...s[n-1]), (s1,s2,...,sn), ...
-       NB. taken from https://docs.python.org/release/2.3.5/lib/itertools-example.html
-    """
-    it = iter(seq)
-    result = tuple(itertools.islice(it, n))
-    if len(result) == n:
-        yield result
-    for elem in it:
-        result = result[1:] + (elem,)
-        yield result

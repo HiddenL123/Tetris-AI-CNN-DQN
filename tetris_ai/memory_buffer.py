@@ -21,14 +21,13 @@ class PrioritizedReplayBuffer:
             self.pos = (self.pos + 1) % self.capacity
 
     def sample(self, batch_size, beta=0.4):
+        if not self.buffer:
+            raise ValueError("Cannot sample an empty replay buffer")
         priorities = np.array(self.priorities, dtype=np.float32)
         probs = priorities ** self.alpha
         probs /= probs.sum()
 
-        # Sample with replacement using probabilities
-        if len(self.buffer) == 0:
-            return [], [], torch.tensor([], dtype=torch.float32)
-
+        # Sample with replacement using probabilities.
         indices = np.random.choice(len(self.buffer), batch_size, p=probs, replace=True)
         samples = [self.buffer[i] for i in indices]
 
@@ -60,6 +59,7 @@ class PrioritizedReplayBuffer:
             "pos": self.pos,
             "capacity": self.capacity,
             "alpha": self.alpha,
+            "max_priority": self.max_priority,
         }
 
     def load_state_dict(self, state):
@@ -68,3 +68,4 @@ class PrioritizedReplayBuffer:
         self.pos = state["pos"]
         self.capacity = state["capacity"]
         self.alpha = state["alpha"]
+        self.max_priority = state.get("max_priority", max(self.priorities, default=1.))

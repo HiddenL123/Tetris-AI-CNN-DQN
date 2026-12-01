@@ -1,0 +1,7 @@
+torch>=2.0
+numpy>=1.24
+opencv-python>=4.8
+Pillow>=9.0
+tensorboard>=2.12
+# TensorBoard 2.20 imports pkg_resources, removed in setuptools 82.
+setuptools<82
