@@ -1,6 +1,6 @@
 # Play mode, when we can play the Tetris normally, with the keyboard
 import cv2
-from tetris import Tetris
+from tetris_ai.tetris import Tetris
 
 
 def run_interactive():
@@ -30,8 +30,10 @@ def run_interactive():
         elif k == 101:  # e (clockwise rotation)
             env.move([0, 0], 90)
             env.render(wait_key=False)
+        elif k == ord("c"):
+            env.hold_piece()
         elif k == 32:  # space
-            _, done = env.hard_drop(env.current_pos, env.current_rotation, render=False)
+            _, _, done = env.hard_drop(env.current_pos, env.current_rotation, render=False)
             env.render(wait_key=False)
             if done:
                 break
