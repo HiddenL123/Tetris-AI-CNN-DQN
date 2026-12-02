@@ -247,6 +247,12 @@ class BattleMatch:
             if own.observation_version == 5:
                 own.next_lock_clock=self.clock+1/self.player_pps if own is self.player else self.clock
 
+    def set_opponent_model(self, model):
+        """Choose the enemy encoder without changing its board, queue or speed."""
+        self.enemy.observation_version = self.observation_version if model is None else model.observation_version
+        self.enemy.recovery_weight = self.recovery_weight if model is None else model.recovery_weight
+        self._context()
+
     def get_next_states(self):
         self._context()
         return {} if self.outcome else self.player.get_next_states()
@@ -254,6 +260,8 @@ class BattleMatch:
     def step(self, action, sequence, mode="fast", render=False, opponent_model=None):
         if self.outcome:
             raise RuntimeError("Reset a finished match before stepping")
+        if opponent_model is not None and self.enemy.observation_version != opponent_model.observation_version:
+            raise ValueError('Opponent observation mismatch; call set_opponent_model before play')
         before_phi=self.recovery_weight*recoverability_potential(self.player.board[self.player.hidden_rows:])
         self.player.play_moves(action,mode=mode,move_seq=sequence,render=render)
         self.pieces+=1

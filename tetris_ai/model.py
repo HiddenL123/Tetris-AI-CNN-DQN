@@ -4,7 +4,6 @@ import torch.nn.functional as F
 import numpy as np
 
 
-
 class DuelingDQNModel(nn.Module):
     """Candidate-placement CNN (historical class name retained).
 
@@ -31,7 +30,7 @@ class DuelingDQNModel(nn.Module):
         self._action_feature_dim = action_feature_dim
         self.n_outputs = n_outputs
 
-        self.hidden_conv_fc = 256        
+        self.hidden_conv_fc = 256
         # Non-persistent buffers preserve existing checkpoint keys while avoiding
         # allocation and host-to-device copies on every forward pass.
         self.register_buffer("scalar_scale", torch.tensor(
@@ -86,27 +85,27 @@ class DuelingDQNModel(nn.Module):
         v = self.fc_V(v_input)
         a = self.fc_A(a_input)
         return v + a  # Scalar candidate Q: no single-element advantage centering.
-    
-    
+
+
     def batch_predict(self, states_action, device="cpu"):
         """Batch prediction for multiple states at once.
-        
+
         Expects states as (board, scalars, action) tuples.
         Returns list of scalar values (no gradient).
         """
         if not states_action:
             return []
-        
+
         with torch.no_grad():
             # Add batch and channel dimensions
             boards = torch.as_tensor(np.asarray([s[0] for s in states_action]), dtype=torch.float32, device=device)
             scalars = torch.as_tensor(np.asarray([s[1] for s in states_action]), dtype=torch.float32, device=device)
             actions = torch.as_tensor(np.asarray([s[2] for s in states_action]), dtype=torch.float32, device=device)
-            
+
             # Ensure boards have correct shape [batch, 1, 20, 10]
             if boards.dim() == 3:
                 boards = boards.unsqueeze(1)
-            
+
             output = self.forward(boards, scalars, actions)
             return output.squeeze(-1).cpu().tolist()
 
