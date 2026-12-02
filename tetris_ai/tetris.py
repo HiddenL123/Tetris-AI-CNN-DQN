@@ -147,7 +147,7 @@ class Tetris:
     BOARD_HEIGHT = 20
     QUEUE_SIZE = 5
     KICKS = KICKS
-    
+
 
     COLORS = {
         0: (255, 255, 255),
@@ -172,7 +172,7 @@ class Tetris:
         self.back_to_back = 0
 
         self.reset()
-    
+
 
     def reset(self):
         """Resets the game, returning the current state"""
@@ -218,7 +218,7 @@ class Tetris:
         For lines cleared, it is used BOARD_WIDTH * lines_cleared ^ 2.
         """
         return self.score, self.damage_score
-    
+
     def get_episode_score(self):
         """Returns the current round score."""
         return self.round_score, self.round_damage_score
@@ -277,7 +277,7 @@ class Tetris:
         """Change the current rotation"""
         if self.current_piece == 6:  # O-piece does not rotate
             return True
-        
+
         temp_r = self.current_rotation + angle
         if temp_r == 360:
             temp_r = 0
@@ -304,7 +304,7 @@ class Tetris:
             k += 1
 
         # If no valid position found, rotation fails
-        
+
         return False
 
     def move_horizontal(self, direction) -> bool:
@@ -315,7 +315,7 @@ class Tetris:
             return True
         else:
             return False
-    
+
     def move_down(self, d):
         new_position = [self.current_pos[0], self.current_pos[1] + d]
 
@@ -366,9 +366,9 @@ class Tetris:
                 return("T Full")
             elif occupied >=3:
                 return("T Mini")
-                
+
         return "No"
-    
+
     def calculate_lines_sent(self, lines_cleared, t_spin, back_to_back):
         """Calculate how many lines are sent based on T-spin and other conditions."""
         lines_sent = 0
@@ -379,7 +379,7 @@ class Tetris:
                 lines_sent = self.calculate_regular_lines_sent(lines_cleared, back_to_back)
 
         return lines_sent
-    
+
     def calculate_t_spin_lines_sent(self, lines_cleared, back_to_back):
         """Handles the lines sent during a T-spin."""
         if lines_cleared == 1:
@@ -440,7 +440,7 @@ class Tetris:
         if render:
             self.render(wait_key=True)
         return reg_score, damage_score, self.game_over
-    
+
     def hold_piece(self):
         if not self.hold_used:
             if self.held_piece == -1:
@@ -522,6 +522,3 @@ class Tetris:
         final = np.vstack((piece_pad, v_zero_pad,h_merged_pad))
 
         return final
-
-
-

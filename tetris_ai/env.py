@@ -8,11 +8,11 @@ from collections import deque
 from . import native_search
 
 class DQNEnv(Tetris):
+    """Shared board helpers; historical class name retained for checkpoints."""
 
     def reset(self):
         super().reset()
         return self._get_board_props(self.board, (-1, -1, -1, -1, 0))
-    
 
 
     def _height(self, board):
@@ -32,12 +32,9 @@ class DQNEnv(Tetris):
         return sum_height, max_height, min_height
 
 
-    
-
-    
 class intEnv(DQNEnv):
     MAX_DEPTH = 20
-    
+
     def _get_future_props(self):
         return None
 
@@ -142,8 +139,6 @@ class intEnv(DQNEnv):
         return states
 
 
-    
-    
     def _simulate_placement(self, piece, pos):
         """Return an immutable placed board and hidden-row occupancy flag."""
         board = self._add_piece_to_board(piece, pos)
@@ -158,7 +153,7 @@ class intEnv(DQNEnv):
             if key not in ("s", " "):
                 return "rotate" if key in ('q', 'e') else "other"
         return "other"
-    
+
     def _add_hard_drop(self, move_seq):
         """Add hard drop command, removing trailing soft drops"""
         seq = move_seq[:]
@@ -167,7 +162,7 @@ class intEnv(DQNEnv):
         seq.append(' ')  # Space = hard drop
         return seq
 
-    
+
     def play_moves(self, action, render=False, mode="fast", move_seq=None):
         seq = list(move_seq or [" "])
         if action is not None and len(action) >= 3 and action[2]:
@@ -208,7 +203,7 @@ class AdvEnv(intEnv):
                                in intEnv.get_next_states(held, future_props=self._get_future_props(True)).items()})
         return states
 
-    
+
     def _get_future_props(self, hold_used = False):
         future_garbage = self.garbage_queue[0] if self.garbage_queue else 0
         future_garbage_total =sum(self.garbage_queue[1:])
@@ -231,21 +226,21 @@ class AdvEnv(intEnv):
 
     def _get_current_piece(self):
         return self.current_piece
-    
+
     def _get_hold_piece(self):
         hold = self.held_piece if self.held_piece is not None else -1
         return hold
-    
+
     def _get_queue(self):
         return self.queue
-    
+
     def _get_garbage(self):
         garbage = self.garbage_queue[0] if self.garbage_queue else 0
         garbage_total = sum(self.garbage_queue)
         return garbage, garbage_total
 
     def _get_board_props(self, board, action, last_move = "Default", future_props = None):
-        """Get properties of the board as tuple (board_2d, scalar_features) for LargeModel."""
+        """Encode the visible candidate board, scalar context and action for the CNN."""
         lines, damage, board = self._clear_lines(board, last_move=last_move, action=action if action[0] != -1 else None)
         visible_board = board[self.hidden_rows:]
         board_2d = np.asarray(visible_board, dtype=np.uint8)
@@ -257,11 +252,11 @@ class AdvEnv(intEnv):
         if not future_props:
             piece = self._get_current_piece()
             hold = self._get_hold_piece()
-            queue = self._get_queue() 
+            queue = self._get_queue()
             garbage_impending, garbage_total = self._get_garbage()
         else:
             piece, hold, queue, garbage_impending, garbage_total = future_props
-        
+
         # Return as tuple: (board_2d, scalar_features)
         # Build scalar features: piece, hold, queue (5 items), damage, lines, holes, bumpiness, height, garbage_impending = 14 total
         scalar_features = [piece, hold] + queue + [damage, lines, holes, total_bumpiness, sum_height, garbage_impending, garbage_total]
@@ -270,4 +265,3 @@ class AdvEnv(intEnv):
     def get_state_size(self):
         """Size of the state"""
         return (10, 20), 14
-    
