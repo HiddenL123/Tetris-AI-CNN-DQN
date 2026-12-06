@@ -18,22 +18,27 @@ from tetris_ai import native_search
 from tetris_ai.logs import CustomTensorBoard
 from tetris_ai.evaluation import evaluate_model, summarize, selection_score
 from tetris_ai.frozen_opponents import FrozenOpponents
+from tetris_ai.curriculum import validate_schedule, apply_schedule
+from tetris_ai.training_metrics import EpisodeWindow
 
 
 
 def save_weights(path, model):
     torch.save({"format_version": model.observation_version, "state_dict": model.state_dict(),
+                "architecture":getattr(model,'architecture','classic'),
                 "recovery_weight": model.recovery_weight}, path)
 
 def save_checkpoint(path, agent, env, candidates, config, pool=None, opponent=None, training_state=None):
     path = Path(path)
     temporary = path.with_suffix(path.suffix + '.tmp')
     torch.save(dict(format_version=agent.model.observation_version, online=agent.model.state_dict(),
+        architecture=getattr(agent.model,'architecture','classic'),
         target=agent.target_model.state_dict(), optimizer=agent.model.optimizer.state_dict(),
         replay=agent.memory.state_dict(), step=agent.step, epsilon_val=agent.epsilon_val,
         env=env, candidates=candidates, config=config, training_state=training_state,
         pool=pool or [], opponent=opponent.state_dict() if opponent is not None else None,
         opponent_observation_version=opponent.observation_version if opponent is not None else None,
+        opponent_architecture=getattr(opponent,'architecture','classic') if opponent is not None else None,
         opponent_recovery_weight=opponent.recovery_weight if opponent is not None else None,
         python_rng=random.getstate(), numpy_rng=np.random.get_state(),
         torch_rng=torch.get_rng_state(),
@@ -91,9 +96,11 @@ def train(args):
             raise ValueError('Branch output already contains a checkpoint; resume it without --branch-opponents')
         branch_config = json.loads(Path(args.branch_opponents).read_text())
         allowed = {'probability', 'models', 'seed', 'learning_rate', 'eval_every', 'save_best_checkpoint',
-                   'replay_retention_fraction'}
+                   'replay_retention_fraction', 'recovery_curriculum'}
         if set(branch_config)-allowed:
             raise ValueError(f'Unknown branch settings: {sorted(set(branch_config)-allowed)}')
+        if 'recovery_curriculum' in branch_config:
+            validate_schedule(branch_config['recovery_curriculum'])
         if 'learning_rate' in branch_config:
             lr = float(branch_config['learning_rate'])
             if not math.isfinite(lr) or lr <= 0:
@@ -138,15 +145,20 @@ def train(args):
         if args.observation_version is not None and args.observation_version != version:
             raise ValueError("Cannot change observation version when resuming; start a fresh experiment")
         args.observation_version = version
+        architecture=checkpoint.get('architecture','classic')
+        if args.architecture is not None and args.architecture!=architecture:
+            raise ValueError('Cannot change architecture when resuming a full checkpoint')
+        args.architecture=architecture
     else:
         args.observation_version = args.observation_version or 4
+        args.architecture=args.architecture or 'classic'
     random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
     torch.set_num_threads(args.threads)
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     run = Path(args.output or ("logs/cnn-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")))
     run.mkdir(parents=True, exist_ok=True)
     agent = DDQNAgent(device=device, mem_size=args.memory, replay_start_size=args.warmup,
-                      discount=.99, update_target_every=1000, model=MultiplayerCNN(args.observation_version),
+                      discount=.99, update_target_every=1000, model=MultiplayerCNN(args.observation_version,args.architecture),
                       candidate_batch_size=args.candidate_batch_size,
                       epsilon_val=[(0,1.),(args.epsilon_decay_steps,.1),(args.epsilon_final_steps,.05)])
     env = BattleMatch(profile=args.profile, opponent=args.opponent, seed=args.seed,
@@ -176,7 +188,8 @@ def train(args):
         agent.replay_start_size=args.warmup
         pool=checkpoint.get("pool", [])
         if checkpoint.get("opponent") is not None and not checkpoint.get('training_state', {}).get('frozen_opponents'):
-            opponent=MultiplayerCNN(checkpoint.get('opponent_observation_version') or args.observation_version).to(device).eval()
+            opponent=MultiplayerCNN(checkpoint.get('opponent_observation_version') or args.observation_version,
+                                    checkpoint.get('opponent_architecture') or 'classic').to(device).eval()
             opponent.load_state_dict(checkpoint["opponent"])
             opponent.recovery_weight=checkpoint.get('opponent_recovery_weight', args.recovery_weight)
             opponent.requires_grad_(False)
@@ -218,6 +231,8 @@ def train(args):
         print(f'Frozen opponent configuration: {args.frozen_opponents}', flush=True)
     if branch_config is not None:
         overrides = {}
+        if 'recovery_curriculum' in branch_config:
+            training_state['recovery_curriculum'] = branch_config['recovery_curriculum']
         if 'replay_retention_fraction' in branch_config:
             agent.memory.enable_retention(float(branch_config['replay_retention_fraction']))
             overrides['replay_retention_fraction'] = dict(previous=0., new=agent.memory.retained['fraction'])
@@ -234,12 +249,19 @@ def train(args):
             training_state['branch_overrides'] = overrides
             print(f'Explicit branch overrides: {overrides}', flush=True)
     args.learning_rates = [g['lr'] for g in agent.model.optimizer.param_groups]
+    args.recovery_curriculum = training_state.get('recovery_curriculum')
     args.replay_retention = agent.memory.retention_summary()
     if args.replay_retention is not None:
         print(f'Replay retention: {args.replay_retention}', flush=True)
     if args.save_best_checkpoint and not args.eval_every:
         raise ValueError('Saving the best full state requires validation to be enabled')
     agent.model.recovery_weight=args.recovery_weight
+    rolling = training_state.get('episode_window')
+    window_size = args.episode_window or (rolling.size if rolling is not None else 100)
+    if rolling is None or rolling.size != window_size:
+        rolling = EpisodeWindow(window_size)
+        training_state['episode_window'] = rolling
+    args.episode_window = window_size
     (run/"config.json").write_text(json.dumps(vars(args),indent=2))
     if args.save_best_checkpoint:
         if training_state.get('best_validation_step') == agent.step:
@@ -253,10 +275,11 @@ def train(args):
                 previous_meta = previous_full_best.parent/'best_checkpoint.json'
                 if previous_meta.is_file():
                     shutil.copy2(previous_meta, run/'best_checkpoint.json')
-    log = CustomTensorBoard(str(run))
+    log = CustomTensorBoard(args.tensorboard_dir or str(run))
     interval_started, interval_step = perf_counter(), agent.step
     try:
         while agent.step < args.steps:
+            turn_started = perf_counter()
             entries = list(candidates.items())
             teacher_move = training_state["teacher_episode"] and env.pieces < args.teacher_steps
             if teacher_move:
@@ -279,22 +302,18 @@ def train(args):
                 q,td=agent.train(args.batch_size)
                 training_state["updates"].add(q=q,td_error=td,loss=agent.last_loss,
                                                target=agent.last_target,base_q=agent.last_base_q)
+                rolling.update(agent.last_loss, td, agent.last_base_q)
             agent.increment_step()
+            rolling.step(env.last_reward_parts, perf_counter()-turn_started)
             if done:
                 metrics=env.metrics()
                 metrics["teacher_moves"]=training_state["episode_teacher_moves"]
-                log.log(agent.step, {"episode": {key: value for key,value in metrics.items() if isinstance(value,(int,float))},
-                                    "result": {"win": int(env.outcome=="win"), "loss": int(env.outcome=="loss"),
-                                               "capped": int(env.outcome=="capped")}})
-                category = "guided" if metrics["teacher_moves"] else "recovery" if metrics["recovery_start"] else "unassisted"
-                log.log(agent.step, {f"episode_{category}": {"pieces":env.pieces,"lines":env.player.lines_cleared,
-                                                           "sent":env.player.sent,"win":int(env.outcome=="win"),
-                                                           "peak_holes":env.peak_holes}})
-                opponent_kind = (f'frozen_{frozen.active_name}' if frozen is not None and opponent is not None
-                                 else "self_play" if opponent is not None else f"heuristic_{env.style}")
-                log.log(agent.step, {f"episode_{category}_{opponent_kind}": {
-                    "pieces":env.pieces,"lines":env.player.lines_cleared,
-                    "sent":env.player.sent,"win":int(env.outcome=="win")}})
+                log.log(agent.step, rolling.finish(metrics, guided=bool(metrics['teacher_moves']),
+                                                   frozen=opponent is not None))
+                if training_state.get('recovery_curriculum'):
+                    stage = apply_schedule(env, training_state['recovery_curriculum'], agent.step)
+                    if stage is not None:
+                        print(f'Curriculum: {stage}', flush=True)
                 env.reset()
                 training_state["teacher_episode"]=random.random()<args.teacher_probability
                 training_state["episode_teacher_moves"]=0
@@ -302,7 +321,7 @@ def train(args):
                 if frozen is not None:
                     opponent = frozen.choose(env)
                 elif pool and random.random() < args.self_play_probability:
-                    opponent=MultiplayerCNN(args.observation_version).to(device).eval()
+                    opponent=MultiplayerCNN(args.observation_version,args.architecture).to(device).eval()
                     opponent.load_state_dict(random.choice(pool))
                     opponent.recovery_weight=args.recovery_weight
                     opponent.requires_grad_(False)
@@ -313,18 +332,16 @@ def train(args):
                 pool=pool[-args.pool_size:]
             if agent.step % args.log_every == 0:
                 elapsed=perf_counter()-interval_started
-                log.log(agent.step, {"epsilon": agent.epsilon,
-                                     "learning_rate":agent.model.optimizer.param_groups[0]['lr'],
-                                     "training":training_state["updates"].drain(),
-                                     "reward":training_state["rewards"].drain(),
-                                     "performance":{"steps_per_second":(agent.step-interval_step)/max(elapsed,1e-9)}})
+                log.log(agent.step, {'controls': dict(epsilon=agent.epsilon,
+                    learning_rate=agent.model.optimizer.param_groups[0]['lr'])})
+                training_state['updates'].drain()
+                training_state['rewards'].drain()
                 print(f"step={agent.step} epsilon={agent.epsilon:.3f} replay={len(agent.memory)} "
                       f"steps/s={(agent.step-interval_step)/max(elapsed,1e-9):.2f}", flush=True)
                 if frozen is not None:
                     (run/'opponent_usage.json').write_text(json.dumps(frozen.summary(), indent=2))
                 retention = agent.memory.retention_summary()
                 if retention is not None:
-                    log.log(agent.step, {'replay_retention':retention})
                     (run/'replay_retention.json').write_text(json.dumps(retention, indent=2))
                 interval_started, interval_step = perf_counter(), agent.step
             if args.eval_every and agent.step % args.eval_every == 0:
@@ -359,9 +376,14 @@ def parser():
     p.add_argument("--candidate-batch-size", type=int, default=256, help="Maximum next-action inference batch")
     p.add_argument("--train-every", type=int, default=4)
     p.add_argument("--log-every", type=int, default=1000)
+    p.add_argument('--episode-window', type=int, choices=[100,1000], default=None,
+                   help='Rolling completed-episode window for training metrics; fresh default100, resume preserves saved window')
     p.add_argument("--save-every", type=int, default=100000)
     p.add_argument("--output")
+    p.add_argument('--tensorboard-dir', help='Optional dedicated chart directory; checkpoints still use --output')
     p.add_argument("--resume")
+    p.add_argument('--architecture',choices=['classic','classic_small','classic_onehot','residual_context','blind_onehot','blind_piece_mask'],default=None,
+                   help='CNN architecture; fresh default classic, resume restores saved architecture')
     p.add_argument('--branch-config', '--branch-opponents', dest='branch_opponents',
                    help='Explicit resume experiment JSON: fixed opponents and optional learning_rate/eval_every/save_best_checkpoint/replay_retention_fraction; requires a new output directory')
     p.add_argument('--save-best-checkpoint', action='store_true', help='Keep a resumable checkpoint_best.pt when validation improves')

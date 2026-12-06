@@ -18,7 +18,7 @@ class DuelingDQNModel(nn.Module):
     projected and concatenated with the scalar features before final FC layers
     that produce `n_outputs` values.
     """
-    def __init__(self, in_channels=1, board_dim=(10, 20), scalar_feature_dim=14, action_feature_dim = 5 ,n_outputs=1):
+    def __init__(self, in_channels=1, board_dim=(10, 20), scalar_feature_dim=14, action_feature_dim = 5 ,n_outputs=1, hidden_conv_fc=256):
         super().__init__()
 
         # board_dim is (width, height) in the repo; we need (H, W) for shapes
@@ -30,7 +30,7 @@ class DuelingDQNModel(nn.Module):
         self._action_feature_dim = action_feature_dim
         self.n_outputs = n_outputs
 
-        self.hidden_conv_fc = 256
+        self.hidden_conv_fc = hidden_conv_fc
         # Non-persistent buffers preserve existing checkpoint keys while avoiding
         # allocation and host-to-device copies on every forward pass.
         self.register_buffer("scalar_scale", torch.tensor(
@@ -111,19 +111,116 @@ class DuelingDQNModel(nn.Module):
 
 FORMAT_VERSION = 4
 
+class PieceEncodedCNN(DuelingDQNModel):
+    def __init__(self,version,kind):
+        from .multiplayer import scalar_features
+        from .piece_encoding import PieceEncoder
+        raw=scalar_features(version)
+        # Keep board trunk and both Q heads; replace only piece representation.
+        super().__init__(scalar_feature_dim=raw-10+7*16,action_feature_dim=4+16)
+        self.scalar_feature_dim=raw
+        self.scalar_scale=torch.tensor([6,6,6,6,6,6,6,8,4,100,100,200,20,20]+[1]*(raw-14),dtype=torch.float32)
+        self.encoder=PieceEncoder(kind)
+        del self.optimizer
+
+    def forward(self,board,scalars,action):
+        from .piece_encoding import piece_tokens
+        pieces=self.encoder(piece_tokens(scalars,action))
+        x=F.relu(self.norm1(self.conv1(board)))
+        x=F.relu(self.norm2(self.conv2(x)))
+        x=F.relu(self.norm3(self.conv3(x))).flatten(1)
+        x=F.relu(self.fc_conv(x))
+        normalized=scalars/self.scalar_scale
+        # Drop piece IDs and all three opponent-derived summaries entirely.
+        context=torch.cat((normalized[:,7:20],normalized[:,23:],pieces[:,:7].flatten(1)),dim=1)
+        act=action/self.action_scale
+        act=torch.cat((act[:,:3],act[:,4:],pieces[:,7]),dim=1)
+        common=torch.cat((x,context),dim=1)
+        return self.fc_V(common)+self.fc_A(torch.cat((common,act),dim=1))
+
+class ResidualBlock(nn.Module):
+    def __init__(self, channels, dilation):
+        super().__init__()
+        self.layers=nn.Sequential(nn.GroupNorm(8,channels),nn.SiLU(),
+            nn.Conv2d(channels,channels,3,padding=dilation,dilation=dilation),
+            nn.GroupNorm(8,channels),nn.SiLU(),nn.Conv2d(channels,channels,3,padding=1))
+
+    def forward(self,x):
+        return x+self.layers(x)
+
 class MultiplayerCNN(DuelingDQNModel):
     """Visible-board CNN conditioned on battle context and explicit rule parameters."""
-    def __init__(self, observation_version=4):
+    def __init__(self, observation_version=4, architecture='classic'):
         from .multiplayer import scalar_features
         if observation_version not in (4, 5):
             raise ValueError("Trainable CNN observation version must be 4 or 5")
-        super().__init__(scalar_feature_dim=scalar_features(observation_version))
+        if architecture not in ('classic','classic_small','classic_onehot','residual_context','blind_onehot','blind_piece_mask'):
+            raise ValueError('Unknown CNN architecture')
+        if architecture in ('classic','classic_small','classic_onehot'):
+            raw=scalar_features(observation_version)
+            super().__init__(scalar_feature_dim=raw+(56 if architecture=='classic_onehot' else 0),
+                             action_feature_dim=13 if architecture=='classic_onehot' else 5,
+                             hidden_conv_fc=128 if architecture=='classic_small' else 256)
+            if architecture=='classic_onehot':
+                self.scalar_feature_dim=raw
+                self.scalar_scale=self.scalar_scale[:raw].clone()
+        elif architecture in ('blind_onehot','blind_piece_mask'):
+            nn.Module.__init__(self)
+            self.piece_model=PieceEncodedCNN(observation_version,'onehot' if architecture=='blind_onehot' else 'mask')
+            self.scalar_feature_dim=scalar_features(observation_version)
+            self.optimizer=torch.optim.Adam(self.parameters(),lr=.0001)
+        else:
+            nn.Module.__init__(self)
+            self.scalar_feature_dim=scalar_features(observation_version)
+            self.register_buffer('scalar_scale',torch.tensor([6,6,6,6,6,6,6,8,4,100,100,200,20,20]+[1]*(self.scalar_feature_dim-14),dtype=torch.float32),persistent=False)
+            self.register_buffer('action_scale',torch.tensor([10,22,270,6,20],dtype=torch.float32),persistent=False)
+            y,x=torch.meshgrid(torch.linspace(-1,1,20),torch.linspace(-1,1,10),indexing='ij')
+            self.register_buffer('coordinates',torch.stack((x,y)).unsqueeze(0),persistent=False)
+            self.context=nn.Sequential(nn.Linear(self.scalar_feature_dim+5,96),nn.SiLU(),nn.Linear(96,96),nn.SiLU())
+            self.modulation=nn.Linear(96,96)
+            self.stem=nn.Conv2d(3,48,3,padding=1)
+            self.blocks=nn.Sequential(*(ResidualBlock(48,d) for d in (1,2,4)))
+            self.spatial=nn.Sequential(nn.GroupNorm(8,48),nn.SiLU(),nn.Conv2d(48,8,1),nn.SiLU())
+            self.head=nn.Sequential(nn.Linear(1600+96,256),nn.SiLU(),nn.Linear(256,128),nn.SiLU(),nn.Linear(128,1))
+            self.optimizer=torch.optim.Adam(self.parameters(),lr=.0001)
+        self.architecture=architecture
         self.recovery_weight = 1.
         self.observation_version = observation_version
+
+    def forward(self,board,scalars,action):
+        if self.architecture=='classic_onehot':
+            from .piece_encoding import piece_tokens
+            pieces=F.one_hot(piece_tokens(scalars,action),num_classes=9).to(scalars.dtype)
+            x=F.relu(self.norm1(self.conv1(board)))
+            x=F.relu(self.norm2(self.conv2(x)))
+            x=F.relu(self.norm3(self.conv3(x))).flatten(1)
+            x=F.relu(self.fc_conv(x))
+            normalized=scalars/self.scalar_scale
+            common=torch.cat((x,normalized[:,7:],pieces[:,:7].flatten(1)),dim=1)
+            act=action/self.action_scale
+            act=torch.cat((act[:,:3],act[:,4:],pieces[:,7]),dim=1)
+            return self.fc_V(common)+self.fc_A(torch.cat((common,act),dim=1))
+        if self.architecture in ('blind_onehot','blind_piece_mask'):
+            return self.piece_model(board,scalars,action)
+        if self.architecture in ('classic','classic_small'):return super().forward(board,scalars,action)
+        context=self.context(torch.cat((scalars/self.scalar_scale,action/self.action_scale),dim=1))
+        scale,shift=self.modulation(context).chunk(2,dim=1)
+        x=self.stem(torch.cat((board,self.coordinates.expand(board.shape[0],-1,-1,-1)),dim=1))
+        x=x*(1+.1*torch.tanh(scale[:,:,None,None]))+.1*shift[:,:,None,None]
+        x=self.spatial(self.blocks(x)).flatten(1)
+        return self.head(torch.cat((x,context),dim=1))
 
 
 def load_multiplayer_weights(path, device="cpu"):
     checkpoint = torch.load(path, map_location=device, weights_only=True)
+    if checkpoint.get('algorithm')=='ppo':
+        if checkpoint.get('architecture')!='ppo_classic' or checkpoint.get('observation_mode')!='opponent_blind':
+            raise ValueError('Unsupported PPO checkpoint semantics')
+        from .ppo import PPOModel
+        model=PPOModel().to(device)
+        model.load_state_dict(checkpoint['state_dict'])
+        model.recovery_weight=checkpoint['recovery_weight']
+        return model.eval()
     version=checkpoint.get("format_version")
     if version == 3:
         # Keep the diagnosed baseline evaluable without interpreting its Q values
@@ -133,7 +230,7 @@ def load_multiplayer_weights(path, device="cpu"):
         model.recovery_weight=0.
         model.observation_version=3
     elif version in (4, 5):
-        model=MultiplayerCNN(observation_version=version).to(device)
+        model=MultiplayerCNN(observation_version=version,architecture=checkpoint.get('architecture','classic')).to(device)
         model.recovery_weight=checkpoint["recovery_weight"]
     else:
         raise ValueError("Expected version-3, version-4 or version-5 multiplayer CNN weights")

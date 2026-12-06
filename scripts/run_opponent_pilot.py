@@ -22,7 +22,7 @@ def write_json(path, value):
     temp.replace(path)
 
 
-def panel(target, destination, episodes=3, max_pieces=500, seed_start=60000):
+def panel(target, destination, episodes=3, max_pieces=500, seed_start=60000, learner=None, opponent_models=None):
     import torch
     from tetris_ai import native_search
     from tetris_ai.evaluation import evaluate_model
@@ -33,11 +33,14 @@ def panel(target, destination, episodes=3, max_pieces=500, seed_start=60000):
 
     torch.set_num_threads(4)
     native_search.set_backend('native')
-    learner = load_multiplayer_weights(target, 'cuda').requires_grad_(False)
-    pool = FrozenOpponents.from_config(dict(probability=1., models=[str(REPERTOIRE/f'{n}.pth') for n in NAMES]), 'cuda')
+    if learner is None:
+        learner = load_multiplayer_weights(target, 'cuda').requires_grad_(False)
+    paths = opponent_models if opponent_models is not None else [str(REPERTOIRE/f'{n}.pth') for n in NAMES]
+    names = [Path(p).stem for p in paths]
+    pool = FrozenOpponents.from_config(dict(probability=1., models=paths), 'cuda')
     profiles = ('balanced', 'combo', 'pressure')
     records = []
-    total = 33 * episodes
+    total = (9 + 6*len(paths)) * episodes
 
     def save():
         groups = {}
@@ -80,7 +83,7 @@ def panel(target, destination, episodes=3, max_pieces=500, seed_start=60000):
 
     # Each frozen matchup swaps seats with the same seat RNG seeds and equal speed.
     with torch.inference_mode():
-        for name, opponent in zip(NAMES, pool.models):
+        for name, opponent in zip(names, pool.models):
             for profile in profiles:
                 for seed in range(seed_start, seed_start+episodes):
                     for seat in ('first', 'second'):
@@ -308,6 +311,7 @@ if __name__ == '__main__':
     p.add_argument('--panel-episodes', type=int, default=3)
     p.add_argument('--panel-max-pieces', type=int, default=500)
     p.add_argument('--panel-seed', type=int, default=60000)
+    p.add_argument('--panel-opponents', type=Path, help='JSON list of frozen CNN weights with distinct filename stems')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--v6', action='store_true', help='Run the 3e-5 continuation, using the completed 1e-4 run as reference')
     mode.add_argument('--retention', action='store_true', help='Run 10k steps with 20% retained V4 replay and compare matched 110k endpoints')
@@ -315,7 +319,8 @@ if __name__ == '__main__':
     if args.panel_model:
         if args.panel_episodes < 1 or args.panel_max_pieces < 1:
             p.error('Panel episodes and cap must be positive')
-        panel(args.panel_model, args.output, args.panel_episodes, args.panel_max_pieces, args.panel_seed)
+        panel(args.panel_model, args.output, args.panel_episodes, args.panel_max_pieces, args.panel_seed,
+              opponent_models=json.loads(args.panel_opponents.read_text()) if args.panel_opponents else None)
     elif args.v6:
         supervise_v6(args.output.resolve())
     elif args.retention:

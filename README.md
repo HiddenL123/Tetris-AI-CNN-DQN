@@ -39,6 +39,8 @@ TensorBoard 2.20 still imports `pkg_resources`, so `requirements.txt` constrains
 
 ## Train
 
+The opt-in residual-context CNN starts fresh with `--architecture residual_context`. Saved architecture metadata controls evaluation and resume; omitting this option keeps the classic architecture for fresh runs. The bounded architecture experiment is `python -m scripts.run_architecture_experiment --output <new-directory>` (100k placements followed by comparison matches). Monitor the current run with `python -m tensorboard.main --logdir logs/residual-context-20261202/training --port 6014`. See [the architecture protocol](docs/training.md#residual-context-architecture-experiment).
+
 A pilot run with mixed profiles, varied garbage timing/messiness and mixed opponents:
 
 ```powershell
@@ -62,6 +64,8 @@ V6 tests a lower learning rate on the same continuation: `python -m scripts.run_
 The follow-up replay-retention pilot uses `python -m scripts.run_opponent_pilot --retention --output <new-experiment-directory>` to continue V4 for 10k placements with 20% retained source replay. It compares matched 110k endpoints afterward. See [the retention protocol](docs/training.md#source-replay-retention-pilot). Monitor it with `python -m tensorboard.main --logdir logs/replay-retention-20261201/training --port 6011`.
 
 ## Training profiles
+
+The revised preference-teaching run uses `python -m scripts.train_search_preferences --output <new-directory>` and reuses the saved search examples. Monitor the current run with `python -m tensorboard.main --logdir logs/search-preferences-20261202/training --port 6013`. It evaluates matches only after improving held-out imitation; see its `selection.json` and `status.json`.
 
 The search-guided experiment pair is launched with `python -m scripts.run_search_experiments --output <new-directory>`. It compares a CNN taught by preview-limited local search with the same CNN after a short RL continuation. Follow `logs/search-guided-20261202/status.json` and `stdout.log`; the supervisor runs all phases sequentially. See [search-guided experiments](docs/training.md#search-guided-experiment-pair) for scope and budgets.
 
@@ -139,3 +143,163 @@ Single-player controls: A/D move, S soft drop, Q/E rotate, Space hard drop, C ho
 ## Attribution
 
 Originally based on [nlinker/tetris-ai-python](https://github.com/nlinker/tetris-ai-python). Preserve upstream attribution and verify upstream licensing before redistribution.
+
+### No-pressure stacking diagnostic
+
+Run one unassisted game with no incoming garbage or opponent termination:
+
+```powershell
+python -m scripts.evaluate_no_pressure logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --max-pieces 2000 --seed 77000 --device cuda --output logs/diagnostics/no-pressure-new
+```
+
+Use a new output directory. Add `--render` for movement playback. Results and per-placement board health are saved as JSON and JSONL. The opponent context stays empty at nominal 1 PPS; the usual clock advances. Reaching the cap does not establish indefinite survival.
+
+### Overnight controlled experiments
+
+```powershell
+python -m scripts.run_overnight_experiments --output logs/overnight-stacking-small-20261203
+```
+
+Use a new output directory. The supervisor runs 180 capped stacking/pressure games and selected failure probes, then fresh 100k-step `classic_small` training, then matched 99-game panels. Only one workload runs at a time; a failed stage stops the queue. `status.json` tracks stages and child PID. Diagnostic results are in `diagnostics/results.json`; training graphs are under `training/`.
+
+`classic_small` changes only the classic CNN board projection from256 to128 units; the convolution stack and128-unit output branches stay unchanged. The architecture is checkpoint-tagged; ordinary resume cannot switch architectures.
+
+```powershell
+python -m tensorboard.main --logdir logs/overnight-stacking-small-20261203/training --port 6015
+```
+
+### Longer recovery training and experimental planning
+
+```powershell
+python -m scripts.run_recovery_long --output logs/recovery-long-new
+python -m tensorboard.main --logdir logs/recovery-long-20261203 --port 6016
+```
+
+The supervisor continues original V4 from100k to300k in two sequential arms: control and progressively harder legal recovery starts. Both preserve optimizer/replay and save intermediate weights and best full states. Check `status.json` before starting another copy.
+
+The separate bag-aware planner is opt-in and is not used in these training runs:
+
+```powershell
+python -m scripts.evaluate_bag_search logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --output logs/diagnostics/planner-new.json --max-pieces 50 --depth 7 --width 2 --root-width 3 --scenarios 2 --device cpu
+```
+
+Depth supports1-14 placements. This is a sampled beam-search prototype requiring public history from a known initial bag boundary; it handles visible preview and hold without reading the private bag. It simulates existing garbage packets but not future opponent attacks. Sample-specific future decisions may be optimistic. It is not yet a demonstrated gameplay improvement.
+
+### Reactive search during evaluation
+
+```powershell
+python run_eval.py logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --planner bag --planner-depth 7 --planner-width 2 --planner-root-width 3 --planner-scenarios 2 --episodes 1 --profile balanced --opponent balanced --max-pieces 100 --device cpu --threads 1 --output logs/diagnostics/reactive-game.json
+```
+
+Add `--render` for movement playback. Search assumes no new opponent actions during its rollout, resolves packets already visible to the player, and rebuilds after each real placement. Opponent-board summaries are explicitly masked; existing weights were not trained with this mask. For a comparable greedy baseline, replace the planner options with `--opponent-blind`. Default evaluation and the active training queue are unchanged. Larger depths/widths/scenario counts increase computation; the planner is experimental.
+
+### Opponent-blind piece encoding experiment
+
+`--architecture blind_onehot` and `--architecture blind_piece_mask` train fresh opponent-blind CNNs with shared piece encoders. Both remove opponent-derived summaries and distinguish empty hold from unknown previews; raw observation transport remains4 by default, with architecture-tagged checkpoint compatibility. Old replay cannot be resumed into these architectures.
+
+```powershell
+python -m scripts.run_piece_encoding_experiment --output logs/piece-encoding-new --after logs/recovery-long-20261203/status.json
+python -m tensorboard.main --logdir logs/piece-encoding-20261203 --port 6017
+```
+
+Check the existing `logs/piece-encoding-20261203/status.json` before launching another copy. The supervisor waits for the current recovery experiment to finish, trains each encoding for100k steps sequentially, then evaluates final and distinct best checkpoints. Existing training and saved models remain unchanged.
+
+### DQN population pilot
+
+```powershell
+python -m scripts.run_dqn_pbt --output logs/dqn-pbt-new
+```
+
+Starts six learners from preserved V4's full100k state, two independent seeds per learning rate (`1e-4`, `3e-5`, `1e-5`). Four10k rounds run sequentially. Matched18-game heuristic evaluations protect the top half; a donor needs at least three more wins and three fewer losses to replace a bottom-half learner. Replacement copies online/target networks, Adam, replay/priorities and aligned exploration/update state, keeps recipient randomness, and resets its match before collecting new transitions. Only learning rate mutates; V4's original observations, rewards, opponents and teacher/recovery controls remain unchanged.
+
+The original V4 starts as protected champion. Separate99-game source/champion confirmation follows on seeds94000–94002; selection uses93000–93001. Neither panel automatically promotes a model. Check the output's `status.json` for live progress. Keep at least15GiB free at launch. Obsolete full states inside this new run are pruned only after their successors save; weights, results, six latest full states and any new champion state remain. `pruned_states.jsonl` records removals. No historical checkpoints are pruned.
+
+### PPO training commands
+
+PPO is an independent learner using the classic CNN, opponent-blind inputs, a policy over legal placements and a state-value head. It uses fresh on-policy rollouts without a DQN replay buffer or teacher moves. Piece-encoding experiments are deferred.
+
+```powershell
+python run_ppo.py --steps 100000 --device cuda --threads 4 --search-backend native --output logs/ppo-new
+python run_ppo.py --resume logs/ppo-new/checkpoint_latest.pt --steps 200000 --device cuda --output logs/ppo-resumed
+python run_eval.py logs/ppo-new/model_final.pth --episodes 2 --profile balanced --opponent balanced --max-pieces 300
+python -m tensorboard.main --logdir logs/ppo-classic-20261203/training --port 6018
+```
+
+Inspect experiment status and live processes before launching another run. PPO checkpoints are not DQN-resumable. Validation/save happen at completed rollout boundaries, approximately every10k steps, and at completion; full checkpoints restore the environment, optimizer and RNGs. PPO logits are not Q-values and cannot be used with the existing Q-based `--planner bag` option.
+
+Ordinary resumption restores the saved learning rate. To deliberately branch at a different rate while preserving Adam moments, add `--branch-learning-rate 3e-5` with `--resume`. The saved branch then resumes at that rate without another override.
+
+The controlled three-rate sweep starts each arm from the original PPO100k full checkpoint, trains to120k at `1e-4`, `3e-5` or `1e-5`, then evaluates the source and final endpoints sequentially:
+
+```powershell
+python -m scripts.run_ppo_lr_sweep --output logs/ppo-lr-new
+```
+
+Check `status.json` under that output for progress; TensorBoard can use the same output root. The sweep changes only learning rate and does not perform PBT copying or promotion.
+
+The six-member PPO PBT experiment starts from the preserved 100k full checkpoint, with two independently seeded members at each tested learning rate. It trains each member sequentially to 140k, performs matched selection every 10k, and runs a separate 99-game confirmation against the original PPO100k source:
+
+```powershell
+python -m scripts.run_ppo_pbt --output logs/ppo-pbt-new
+```
+
+Check `status.json` for progress. Exploitation copies model and Adam state only into clearly weaker bottom-half members; recipient RNG streams are retained. The final confirmation panel uses new seeds and does not automatically promote a model.
+
+To audit KL early stopping on one shared rollout from a trusted full checkpoint:
+
+```powershell
+python -m scripts.diagnose_ppo_kl --checkpoint logs/ppo-classic-20261203-continue200k/checkpoint_latest.pt --output logs/ppo-kl-new --device cuda
+```
+
+This compares the unchanged minibatch gate with exact full-action, full-rollout KL checks when that gate triggers. Both arms restore the same model, Adam state and minibatch order. It evaluates baseline and both updated policies on the same 18 heuristic matches (seeds 86000–86001, three rules and three opponents, cap 300). Results include each rule/opponent combination. This is a single-update diagnostic, not evidence of long-run strength; production training retains its original gate. Use `--seed` to select a different evaluation seed range.
+
+Evaluation win rate is wins/(wins+losses), excluding caps and draws. With no decided games it is JSON null and omitted from TensorBoard. `win_rate_decided` explicitly names this convention; `win_fraction_all` preserves wins/all-games as a separate diagnostic. Historical TensorBoard `win_rate` events used wins/all-games. Checkpoint-selection scores and PBT count-based gates remain unchanged for compatibility. To derive comparable historical graphs without rewriting records:
+
+```powershell
+python -m scripts.backfill_decided_win_rate --run logs/dqn-pbt-20261204 --output logs/dqn-pbt-20261204/decided_win_rates --watch
+```
+
+The DQN PBT pilot inherits V4 validation every25000 steps and also validates at every10000-step segment endpoint; therefore125k is an additional scheduled validation, not an extra training segment or PBT replacement round.
+
+PBT-focused final validation (eight frozen candidates,330 games each, sequential; no training):
+
+```powershell
+python -m scripts.run_final_validation --output logs/final-validation-new
+```
+
+Use `status.json` for progress, `progress_summary.json` for completed panels and `analysis.json` for the final matched comparison. The default95000-series seeds are now reserved for this run and become inspected when used.
+# One-hot DQN PBT continuation
+
+An independent linear-policy experiment uses cross-entropy search to tune the existing five heuristic coefficients (no CNN or reward changes):
+
+```powershell
+python -u -m scripts.optimize_linear_policy --output logs/linear-policy-cem-20261205
+```
+
+It waits for `logs/champion-tournament-20261205/status.json` to complete, then runs12 candidates across6 generations against the three heuristic styles. The hole penalty is fixed at1 to remove positive-scale redundancy; the other four positive ratios are searched in bounded log space. `best_policy.json` stores the selected five weights; it is a linear-policy artifact, not a CNN checkpoint. Selection uses separate heuristic-only games. Final panels compare the selected policy and original balanced weights against all3 heuristics plus the7 tournament CNNs, with equal1pps, swapped seats and separate W/L/caps. Status, protocol and full game records live in the output directory; original heuristics are unchanged.
+
+The newer short ranked pilot uses three protected champions with **3/2/1 total descendants**, including one unchanged-rate descendant per champion. It warm-starts all sources with empty replay and fresh Adam, uses rates `3e-6 / 1e-5 / 3e-5`, and runs two 5k-placement rounds per learner. Updated frozen CNNs occupy25% of training matches; mixed heuristics fill the rest. Source models are preserved, and top-three full states are archived before pruning obsolete states created within the new run.
+
+```powershell
+python -u -m scripts.run_ranked_pbt --output logs/dqn-ranked-pbt-20261205
+python -m tensorboard.main --logdir logs/dqn-ranked-pbt-20261205/charts --port 6007
+```
+
+Use a new output directory. `status.json` records progress; `protocol.json` records selection, opponents and confirmation. Each learner has a continuous chart directory. External mixed-opponent selection appears under `validation_selection`; complete games remain in evaluation JSON files.
+
+DQN training charts now use actual rolling averages over the last100 completed episodes. Set `--episode-window 1000` for a longer window; resume retains the saved window unless explicitly overridden. `last_100_episodes/win_rate` is wins/(wins+losses); caps are separate and all-cap windows have no defined win rate. Early windows use the available episodes; the context group reports the count and guided/recovery/CNN fractions. Attack per piece is total sent/total placements. Learning diagnostics average actual optimizer updates within that episode window; rewards average actual placements. Throughput covers timed learner turns, excluding evaluation/startup. Epsilon and learning rate remain instantaneous controls; validation is unsmoothed and separate. Raw per-game tags, duplicate damage/minute and category-by-opponent chart proliferation are removed from new DQN event streams. Historical events are untouched; use TensorBoard smoothing0 for these already averaged charts.
+
+`--tensorboard-dir <directory>` optionally separates charts from checkpoints. Rolling history and the unfinished episode's accumulators are checkpointed; PBT copying resets the chart window so donor and recipient behavior are not mixed. These logging changes do not change rewards or learning targets.
+
+Run the six-learner continuation from the three converted full checkpoints:
+
+```powershell
+python -u -m scripts.run_dqn_pbt --onehot --output logs/dqn-onehot-pbt-20261205
+```
+
+Use a new output directory. Two independently seeded branches per source start at learning rates `1e-5` and `3e-5`; training runs sequentially on the GPU. Rounds end at 150k, 160k, 170k and 180k absolute steps. The 130k source gets 20k placements before the first round; the 140k sources get 10k. Existing PBT exploitation gates and rate mutations remain unchanged. Original converted checkpoints remain protected. Progress is recorded in `status.json`; final confirmation compares all three sources and the selected champion.
+
+```powershell
+python -m tensorboard.main --logdir logs/dqn-onehot-pbt-20261205 --port 6007
+```
+

@@ -92,5 +92,7 @@ class DDQNAgent(DQNAgent):
         state = torch.load(filename, map_location=self.device, weights_only=True)
         if state.get("format_version") != getattr(self.model, "observation_version", FORMAT_VERSION):
             raise ValueError("Weights must match the training observation version")
+        if state.get('architecture','classic') != getattr(self.model,'architecture','classic'):
+            raise ValueError('Weights must match the training architecture')
         self.model.load_state_dict(state["state_dict"])
         self.target_model.load_state_dict(self.model.state_dict())

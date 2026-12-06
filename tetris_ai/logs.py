@@ -22,10 +22,11 @@ class CustomTensorBoard:
                 # add_scalars opens a separate writer/thread/directory per series.
                 # Use hierarchical tags in one event stream for all run metrics.
                 for name, value in values.items():
+                    if value is None:continue  # Undefined rates (no decided games).
                     self.writer.add_scalar(f"{category}/{name}", value, step)
             else:
                 # Single scalar
-                self.writer.add_scalar(category, values, step)
+                if values is not None:self.writer.add_scalar(category, values, step)
     
     def close(self):
         self.writer.close()
