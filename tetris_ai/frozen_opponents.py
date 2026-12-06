@@ -14,7 +14,7 @@ class FrozenOpponents:
         # Loading opponents must not advance the learner's initialization RNG.
         with torch.random.fork_rng(devices=[]):
             for entry in state['entries']:
-                model = MultiplayerCNN(entry['format_version'])
+                model = MultiplayerCNN(entry['format_version'],entry.get('architecture','classic'))
                 model.load_state_dict(entry['state_dict'])
                 model.recovery_weight = entry['recovery_weight']
                 self.models.append(model.to(device).eval().requires_grad_(False))

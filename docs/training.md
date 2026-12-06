@@ -1,5 +1,18 @@
 # Training design and experiments
 
+## Residual-context architecture experiment
+
+The user authorized testing a different CNN. `residual_context` keeps observation format4, the20x10 visible board and scalar-Q semantics. It adds deterministic row/column coordinate channels and conditions the spatial stem on the normalized scalar/action context. Three48-channel residual blocks use first-convolution dilations1,2,4 and GroupNorm; a1x1 projection reduces channels to8 without pooling away cell positions. Flattened spatial features and96 context features feed a256/128 head. There are618,761 trainable parameters versus3,476,802 in classic. Smaller parameter count does not itself prove better learning or faster throughput.
+
+```powershell
+python -m scripts.run_architecture_experiment --output logs/residual-context-20261202
+python -m tensorboard.main --logdir logs/residual-context-20261202/training --port 6014
+```
+
+This is fresh100k training, not a conversion of V4 weights. Original V4's mixed heuristics/rules, teacher/recovery settings, reward, replay, batch size, learning rate1e-4 and exploration schedule are retained; frozen self-play is disabled. Validation and full saves run every10k. The final comparison evaluates original V4, residual final and residual validation-best if distinct, on seeds76000-76002 and the99-game panel. One run does not establish an architecture effect. Inspect the supervisor's `status.json` and `training/stdout.log` for actual progress.
+
+Weights and full checkpoints now carry an independent `architecture` tag. Missing tags mean classic, preserving older saved models. Resume restores that tag and rejects an explicit mismatch; active and frozen opponents use their own saved architecture. Observation versions3/4/5 retain their previous meanings. The default fresh architecture remains classic. The53-test suite and12-step GPU smoke checked inference, gradients, saved-weight reconstruction, exact CPU resumption, rejection of architecture switches, and GPU dynamic-opponent reconstruction before launch.
+
 [Back to the project README](../README.md). Run commands from the repository root.
 
 ## Controlled experiment: remove self-play
@@ -170,3 +183,35 @@ The supervised phase uses 2000 updates, batch16 positions, learning rate1e-5, KL
 
 After both phases, original V4 and both final experimental networks receive the same99-game panel on seeds72000-72002. These seeds become inspected experiment data once evaluated. The supervisor and phases run sequentially; GPU memory from distillation is released before the RL subprocess. `protocol.json`, `teacher_pilot.json`, `dataset.json`, `distillation_validation.json`, `heldout_teacher_agreement.json`, and `evaluation/*/results.json` record the evidence. The supervisor is not restartable over existing outputs; a saved RL checkpoint supports ordinary trainer resumption. Existing source models are preserved.
 
+The completed panel gave original V4 55 wins/40 losses/4 caps, distilled final47/41/11, and distilled+RL final47/46/6. Outgoing lines per piece were .1920, .1899 and .1993 respectively. Neither final experiment established an overall improvement. The distilled model did well against V5 final (15/2/1), but lost ground in other matchups. On the same371 held-out teacher positions, original V4 agreed with the teacher's top action51.5% of the time, compared with the student's46.1%. This is evidence that this teaching run did not improve top-action imitation, not proof of insufficient CNN capacity. Its strong Q-value anchor and soft preference objective are candidates for further investigation; causation is not established. The promising halfway checkpoints remain saved but were not included in this endpoint comparison. All phases exited successfully and all source models remain preserved.
+
+## PPO population-based training
+
+The bounded PBT experiment begins from the preserved PPO100k full-state checkpoint and creates six branches: two independent seeds for each of the previously tested learning rates (`1e-4`, `3e-5`, `1e-5`). Each receives40k additional placements, to a total of140k. Only learning rate is mutated. PPO architecture, reward, rollout/KL controls, opponent mix and Adam moments on exploitation remain unchanged.
+
+```powershell
+python -m scripts.run_ppo_pbt --output logs/ppo-pbt-new
+```
+
+Training and evaluation are sequential to avoid GPU contention. Every10k placements, each candidate is evaluated on the same18 heuristic games: two seeds, three rules profiles, three heuristic styles, cap300. The top half is protected; a bottom-half member is replaced only if another candidate has at least three more wins and at least three fewer losses on that matched panel. This operational gate is not a significance test, and repeated selection on the same cases can overfit. Exploitation copies the donor's policy and Adam state, preserves the recipient's RNG streams, and mutates the learning rate to one of the other tested values. Source checkpoints are not overwritten.
+
+The best selection-panel candidate is preserved, then compared with the PPO100k source on a separate99-game panel (seeds89000–89002, cap500, all three heuristics and four frozen CNN repertoire opponents, with CNN seats swapped). The final panel is confirmation evidence, not an automatic promotion rule. Wins, losses and caps remain separate. Inspect `status.json`, `summary.json` and the per-stage logs; an interrupted supervisor is not restartable over its output directory, though each completed member checkpoint can be resumed separately.
+
+## Linear-Q learning and PBT
+
+The five-feature CEM policy only ranks immediate placement summaries. `tetris_ai.linear_q` is a separate learner that estimates candidate values with one-step Double DQN, prioritized replay, and a frozen target model. It stores only five normalized placement features per candidate and excludes opponent-only summaries. It does not change `run_train.py`, CNN checkpoints, or heuristic presets.
+
+The bounded CPU calibration tries three learning rates from the balanced initial policy on three matched seeds. It checks finite updates and reports losses and coefficient changes; it is optimizer smoke evidence, not a strength result:
+
+```powershell
+python -m scripts.calibrate_linear_q --output logs/linear-q-calibration-new
+python -B -m unittest discover -s tests -p "test_linear_q*.py" -v
+```
+
+The authorized PBT run starts six learners from the balanced, aggressive, and defensive heuristic weights. It trains two 5,000-placement rounds (60,000 placements total), using the calibrated rates `1e-4`, `3e-4`, and `1e-3` and a ranked 3/2/1 branching allocation. Training uses equal-speed multiplayer, mixed rules and heuristic opponents, a 25% frozen-CNN opponent mix, and otherwise fixed learning controls. Recovery shaping/starts and teacher moves are disabled. Use a new output directory:
+
+```powershell
+python -m scripts.run_linear_q_pbt --output logs/linear-q-pbt-new
+```
+
+Each source and candidate is selected on the same 33-game panel (three profiles, three heuristics, four frozen CNNs, cap300). Wins, losses, and caps are reported separately; selection ranks wins, then fewer losses, then attack per piece. The selected candidate is compared against the CEM policy and balanced heuristic on a separate 180-game-per-policy panel with three heuristics, seven tournament CNNs, three profiles, seat swaps, and cap500. This is one bounded PBT population, not a replicated strength claim. Inspect `status.json`, `protocol.json`, per-round summaries, and final comparison artifacts; preserve the output and all source model files.

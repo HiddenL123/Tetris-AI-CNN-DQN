@@ -223,7 +223,7 @@ class BattleMatch:
         self.initial_garbage = 0
         if self.recovery_probability and self.rng.random() < self.recovery_probability:
             self.recovery_start = True
-            self.initial_garbage = self.rng.randint(2,4)
+            self.initial_garbage = self.rng.randint(*getattr(self, 'recovery_lines', (2,4)))
             for board in (self.player,self.enemy):
                 # A reachable multiplayer state: insert a real garbage packet while
                 # both boards are empty. Do not fabricate a convenient piece queue.

@@ -8,32 +8,45 @@ from .rules import PROFILES
 def summarize(results):
     if not results:
         raise ValueError("Cannot summarize zero games")
+    wins=sum(r['outcome']=='win' for r in results)
+    losses=sum(r['outcome']=='loss' for r in results)
+    decided=wins+losses
+    win_rate=wins/decided if decided else None
     return dict(
         games=len(results),
         **{name: sum(r["outcome"] == outcome for r in results)
            for name, outcome in (("wins", "win"), ("losses", "loss"),
                                  ("draws", "draw"), ("capped", "capped"))},
-        win_rate=statistics.mean(r["outcome"] == "win" for r in results),
+        win_rate=win_rate,
+        win_rate_decided=win_rate,
+        decided_games=decided,
+        win_fraction_all=wins/len(results),
         mean_pieces=statistics.mean(r["pieces"] for r in results),
         median_pieces=statistics.median(r["pieces"] for r in results),
         mean_lines=statistics.mean(r["lines"] for r in results),
         mean_sent=statistics.mean(r["sent"] for r in results),
         zero_clear_fraction=statistics.mean(r["lines"] == 0 for r in results),
         mean_peak_holes=statistics.mean(r["peak_holes"] for r in results),
-        opening_q_bias=statistics.mean(r["opening_base_q"]-r["base_return"] for r in results),
-        terminal_q_mae=statistics.mean(abs(r["terminal_base_q"]-r["terminal_base_reward"])
-                                     for r in results),
+        opening_q_bias=(statistics.mean(r["opening_base_q"]-r["base_return"] for r in results)
+                        if all(r.get('prediction_kind','q')=='q' for r in results) else None),
+        terminal_q_mae=(statistics.mean(abs(r["terminal_base_q"]-r["terminal_base_reward"])
+                                     for r in results)
+                        if all(r.get('prediction_kind','q')=='q' for r in results) else None),
     )
 
 
 def selection_score(summary):
-    """Prefer wins, then consistent survival, then outgoing damage. Caps aren't wins."""
-    return (summary["win_rate"], summary["median_pieces"], summary["mean_sent"])
+    """Preserve historical win-count ranking and saved selection-score compatibility.
+
+    Reported win_rate excludes caps/draws; checkpoint ranking is intentionally
+    unchanged by that reporting convention. PBT has its own count-based gate.
+    """
+    return (summary['wins']/summary['games'], summary["median_pieces"], summary["mean_sent"])
 
 
 def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                    profile="all", opponent="all", player_pps=1., discount=.99,
-                   verbose=True):
+                   verbose=True, planner=None, opponent_blind=False):
     if episodes <= 0 or max_pieces <= 0 or not 0 < discount <= 1:
         raise ValueError("Positive episode count/cap and discount in (0,1] required")
     if profile not in ("all", *PROFILES) or opponent not in ("all", *OPPONENTS):
@@ -54,21 +67,48 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                                           observation_version=model.observation_version)
                         done, base_return, multiplier = False, 0., 1.
                         opening_q = None
+                        planning_calls = planning_changes = planning_expanded = 0
+                        if planner is not None:
+                            from .bag_search import PublicBagTracker, choose
+                            tracker=PublicBagTracker(env.player.current_piece,env.player.queue)
                         while not done:
                             entries = list(env.get_next_states().items())
-                            values = model.batch_predict([v[0] for _, v in entries], device)
-                            index = max(range(len(values)), key=values.__getitem__)
+                            if planner is None:
+                                states=[v[0] for _,v in entries]
+                                if opponent_blind:
+                                    from .bag_search import blind_states
+                                    states=blind_states(states)
+                                values = model.batch_predict(states, device)
+                                index = max(range(len(values)), key=values.__getitem__)
+                                chosen_q=values[index]
+                            else:
+                                index, info=choose(env.player,entries,model,tracker,device,
+                                                   seed=123000+env.pieces*100,**planner)
+                                chosen_q=info['selected_q']
+                                planning_calls+=1
+                                planning_changes+=int(index!=info['baseline'])
+                                planning_expanded+=info['expanded']
                             action, (state, sequence) = entries[index]
-                            base_q = values[index] + (float(state[1][-1])
+                            draws=1+int(action[2] and env.player.held_piece==-1)
+                            base_q = chosen_q + (float(state[1][-1])
                                                       if model.observation_version >= 4 else 0.)
                             if opening_q is None:
                                 opening_q = base_q
                             _, done = env.step(action, sequence, mode="realistic", render=render)
+                            if planner is not None and not done:
+                                tracker.advance(env.player.queue,draws)
                             base_return += multiplier * env.last_reward_parts["base"]
                             multiplier *= discount
                         result = dict(seed=seed+episode, **env.metrics(), base_return=base_return,
                                       opening_base_q=opening_q, terminal_base_q=base_q,
                                       terminal_base_reward=env.last_reward_parts["base"])
+                        if getattr(model,'algorithm',None)=='ppo':
+                            result.update(prediction_kind='policy_logit',opening_base_q=None,terminal_base_q=None,
+                                          observation_adapter='opponent_blind_policy')
+                        if planner is not None or opponent_blind:
+                            result.update(observation_adapter='mask_opponent_summaries',
+                                          planner=planner,planning_calls=planning_calls,
+                                          planning_changes=planning_changes,planning_expanded=planning_expanded)
                         results.append(result)
                         group.append(result)
                         if verbose:
