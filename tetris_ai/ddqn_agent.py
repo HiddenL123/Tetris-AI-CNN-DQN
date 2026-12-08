@@ -17,7 +17,13 @@ class DDQNAgent(DQNAgent):
         if kwargs["memory_n_step"] != 1:
             raise ValueError("Candidate Double DQN uses one-step replay")
         super().__init__(**kwargs)
+        if hasattr(self.model,'reset_optimizer'):
+            if self.model.optimizer.state:
+                raise ValueError('Construct agent before loading optimizer state')
+            self.model.reset_optimizer()  # Bind only trainable parameters after device transfer.
         self.target_model = copy.deepcopy(self.model).eval()
+        if hasattr(self.model,'model_config'):
+            del self.target_model.optimizer
         self.target_model.requires_grad_(False)
         self.update_target_every = update_target_every
         if loaded_epsilon_val is not None:
@@ -66,6 +72,8 @@ class DDQNAgent(DQNAgent):
         targets = self.replay_targets(batch)
         self.model.train()
         predictions = self.model(*self.tensors([t[0] for t in batch]))
+        if predictions.shape!=targets.shape or weights.shape!=targets.shape:
+            raise ValueError('Q predictions, targets and replay importance weights must all have shape[B,1]')
         errors = (predictions - targets).detach().abs().flatten()
         loss = (weights.to(self.device) * torch.nn.functional.smooth_l1_loss(
             predictions, targets, reduction="none")).mean()
@@ -94,5 +102,8 @@ class DDQNAgent(DQNAgent):
             raise ValueError("Weights must match the training observation version")
         if state.get('architecture','classic') != getattr(self.model,'architecture','classic'):
             raise ValueError('Weights must match the training architecture')
+        from .model import checkpoint_model_config
+        if checkpoint_model_config(state)!=getattr(self.model,'model_config',{}):
+            raise ValueError('Weights must match model_config')
         self.model.load_state_dict(state["state_dict"])
         self.target_model.load_state_dict(self.model.state_dict())

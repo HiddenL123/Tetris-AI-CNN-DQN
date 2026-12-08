@@ -1,0 +1,59 @@
+# Jstris visual prototype (Windows)
+
+This adapter reads screen pixels and optionally sends keyboard taps. It does not access the game's JavaScript, network API, hidden rows or opponent board. Real-client compatibility has not yet been verified: synthetic detector tests do not establish successful Jstris play.
+
+Use a fresh, empty **solo practice** game at low/starting gravity, standard solid guideline colors, ghost disabled and exactly five visible previews. Zero gravity is no longer required. No incoming garbage. Keep the browser on the primary monitor at a fixed size/zoom. A private/solo mode does not itself establish permission for automation; use a permitted testing setup. This adapter has no account or leaderboard management.
+
+## Calibrate
+
+```powershell
+python -m scripts.jstris_visual --calibrate
+```
+
+Within five seconds focus the Jstris browser tab. The tool captures a still screenshot and opens selection windows. Drag rectangles for:
+
+1. Board interior: exactly **10 columns by 20 visible rows**, excluding its border and hidden rows.
+2. Hold piece area, excluding text.
+3. Each of the five preview slots, from next piece downward, excluding labels.
+
+Press Enter after each selection; Escape cancels. Calibration is saved to `logs/jstris-calibration.json`. Running calibration again replaces that file only after all seven selections are accepted; cancelling preserves the previous calibration. To keep separate profiles, use `--config logs/jstris-calibration-2.json`, passing the same path to subsequent commands.
+
+A faint grid appears **inside the rectangle you are dragging**, and resizes with it:10columns by20rows for the board,4columns by2rows for each hold/preview selection. There is no full-screen grid. Accepted boxes remain outlined and labeled. The preview grid is an alignment aid, not a required cell layout: enclose the piece with a little margin and exclude text. Drag again to redraw; C clears; Enter/Space accepts; Escape cancels. Guides never enter the detector's screenshots.
+
+## Inspect without sending keys
+
+```powershell
+python -m scripts.jstris_visual --inspect
+```
+
+Focus the fresh Jstris game and press **F8**. This reports the detected current piece, hold, five previews, spawn origin and suggested movement. Screenshots, grid overlay and detected JSON appear in a new `logs/jstris-visual-*` directory. Check the overlay matches every cell and that reported pieces match the screen before enabling play. IDs are `0=I,1=T,2=L,3=J,4=Z,5=S,6=O`; `-1` means empty hold.
+
+If the first active piece is entirely hidden, identification is impossible from pixels alone. Bring it down until visible without rotating/moving sideways, then inspect again. Later hidden spawns can use the previously observed next piece; unseen randomizer contents are never used for decisions. The tool requires a fresh empty board; it cannot attach partway through a game because combo/B2B history and locked cells would be unknown.
+
+## Bounded keyboard test
+
+Match the game's bindings to **Left/Right arrows, Up = clockwise, Z = counterclockwise, C = hold, Space = hard drop**. Bindings and tap/gap durations are editable in the calibration JSON. Key repeat must not produce repeated moves during a45ms tap. Never hold other keys during playback.
+
+```powershell
+python -m scripts.jstris_visual --play --max-pieces 5
+```
+
+Focus Jstris and press **F8** to start. **F9 or Escape** stops playback; changing window focus/tab title, moving/resizing the window, a detection error or a board/queue mismatch also stops it. Each key is released even on interruption. The adapter never clicks or changes window focus. The first test is deliberately five placements. Once verified, use `--max-pieces 50` on a fresh empty game.
+
+Default model: `logs/combined-pruning-pilot-20261208/training/prune25/model_step5000.pth`. Override with `--model <weights>` if desired. The adapter uses CPU inference and existing Pillow/OpenCV dependencies; no new packages are needed.
+
+Playback defaults to a **1 deliberate piece/second ceiling**, a150ms observation delay, and individual45ms key taps separated by60ms gaps. It may be slower because of inference, movement and verification. Deadlines use the observed previous lock, so delays never cause catch-up bursts. `--pps 0.7 --reaction-ms 250` slows it further. Gravity can force a lock sooner than the deliberate-drop ceiling. Lock intervals are recorded in `moves.jsonl`. These are execution constraints, not a claim of human-equivalent reactions or attention.
+
+## Current limits
+
+Timing variation defaults to `--timing-jitter 0.2`: each observation delay is sampled uniformly from120-180ms and each minimum lock interval from1.0-1.2seconds at the default1PPS ceiling. Movement/inference/verification can make actual intervals longer. Key taps/gaps remain fixed for reliable input. Set jitter0 for deterministic delays, or use `--timing-seed 42` for repeatable timing samples. This RNG is separate from model/game random streams; sampled delays are logged. Variation is a pacing feature, not proof of human-equivalent play or permission to automate a client.
+
+- Gravity feedback: reconstruct the piece's current position and tracked orientation before each movement tap. If it falls or an input was missed, replan from the observed pose. A queue advance triggers a fresh board read even if the requested placement failed or gravity forced the lock. Remaining stale keystrokes are cancelled, and the observed board is matched against legal placements to recover combo/B2B consistently. Stable checks allow vertical falling motion. If no queue advance occurs after the drop command, the adapter waits without repeating commands. Unreadable boards, ambiguous spin history, multi-piece skips or a game reset still pause input. This is not automatic game restarting.
+- Gravity rate, lock delay/reset rules and execution deadlines are not yet part of CNN training or a timed movement simulator. High gravity may outpace capture/inference; bounded replanning stops instead of spinning forever. Low-gravity behavior needs real-client validation. Camera/keyboard feedback is not evidence that the CNN has learned human motor timing.
+- Rotations/horizontal movement/hold/hard drop are supported. Candidates containing soft-drop movement are excluded, so this is a restricted policy, not an exact reproduction of evaluation gameplay. After hold, the new spawn is observed and the placement is replanned without another hold.
+- The model uses the existing balanced rules as a **proxy**, not a verified exact Jstris attack table. Combo/B2B are tracked from verified placements with simulator semantics. No incoming garbage or multiplayer timing is supported in this first version.
+- Missing legacy opponent summaries explicitly use height0, pending0 and rate1. This is not opponent-blind retraining. Board input stays20visible rows; predicted hidden occupancy triggers a stop.
+- Standard solid-colored pieces on a dark background are required. Garbage, textured skins, overlays and uncertain colors stop detection. Screen-size/window-position checks do not detect browser zoom; recalibrate after any layout change.
+- Screenshots are local files under `logs/` and may include other desktop content. Nothing is uploaded.
+
+If it pauses on an unrecoverable observation, inspect `stopped.txt` and `stopped.png`. A different but recognizable legal placement is recovered automatically; restarting the script still requires a fresh empty game.

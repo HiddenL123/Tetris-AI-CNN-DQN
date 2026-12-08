@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
 logs/*
+best_models/*
+!best_models/README.md
 .build-tools/
 tetris_ai/native/*.dll
 tetris_ai/native/*.so

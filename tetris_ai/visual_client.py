@@ -1,0 +1,185 @@
+"""Conservative pixel observations for a calibrated solo client.
+
+No client internals, hidden board cells or opponent state are read. A fresh empty
+board is required; every subsequent locked board must match the predicted board.
+"""
+from dataclasses import dataclass
+import copy
+import cv2
+import numpy as np
+from .tetris import TETROMINOS
+from .multiplayer import VersusBoard
+
+PIECE_NAMES=('I','T','L','J','Z','S','O')
+# OpenCV hue units (0..179), standard guideline colors.
+HUES=np.array([90,145,15,115,0,60,30],dtype=float)
+
+
+class DetectionError(ValueError):
+    pass
+
+
+def crop(image,rect):
+    x,y,w,h=map(int,rect)
+    if min(x,y)<0 or min(w,h)<2 or x+w>image.shape[1] or y+h>image.shape[0]:
+        raise DetectionError('Calibration rectangle is outside this screenshot')
+    return image[y:y+h,x:x+w]
+
+
+def color_ids(rgb):
+    hsv=cv2.cvtColor(np.asarray(rgb,dtype=np.uint8),cv2.COLOR_RGB2HSV)
+    hue=hsv[...,0].astype(float)
+    distance=np.abs(hue[...,None]-HUES)
+    distance=np.minimum(distance,180-distance)
+    labels=distance.argmin(-1).astype(np.int8)
+    labels[(hsv[...,1]<80)|(hsv[...,2]<65)|(distance.min(-1)>19)]=-2
+    labels[hsv[...,2]<55]=-1
+    return labels
+
+
+def piece_in_box(image,rect,empty_allowed=False):
+    pixels=color_ids(crop(image,rect)).ravel()
+    valid=pixels[pixels>=0]
+    if len(valid)<max(8,len(pixels)*.015):
+        if empty_allowed and np.mean(pixels==-1)>.9:return -1
+        raise DetectionError('Preview/hold not readable: use solid standard colors and exclude labels')
+    counts=np.bincount(valid,minlength=7);piece=int(counts.argmax())
+    if counts[piece]/len(valid)<.9:raise DetectionError('Preview box contains multiple piece colors')
+    return piece
+
+
+def board_cells(image,rect):
+    patch=crop(image,rect);height,width=patch.shape[:2]
+    cells=np.full((20,10),-1,dtype=np.int8)
+    for row in range(20):
+        for col in range(10):
+            # Sample cell interiors, avoiding grid lines and beveled edges.
+            y0,y1=int((row+.3)*height/20),int((row+.7)*height/20)
+            x0,x1=int((col+.3)*width/10),int((col+.7)*width/10)
+            labels=color_ids(patch[y0:y1,x0:x1]).ravel()
+            values,counts=np.unique(labels,return_counts=True);best=int(counts.argmax())
+            if values[best]==-2 or counts[best]<.8*len(labels):
+                raise DetectionError(f'Uncertain cell row {row+1}, column {col+1}; animation, ghost or unsupported skin')
+            cells[row,col]=values[best]
+    return cells
+
+
+@dataclass
+class Observation:
+    board: np.ndarray
+    piece: int
+    origin: tuple
+    hold: int
+    queue: tuple
+    rotation: int=0
+
+    def signature(self):
+        return (self.board.tobytes(),self.piece,self.origin,self.hold,self.queue,self.rotation)
+
+
+def locate_piece(cells,locked,piece,rotation=0):
+    active=(cells>=0)&~locked
+    if np.any(cells[active]!=piece):raise DetectionError('Unexpected active-piece colors')
+    shape=TETROMINOS[piece][rotation];visible=np.argwhere(active)
+    if len(visible):
+        row,col=visible[0]
+        origins={(int(col)-dx,int(row)+2-dy) for dx,dy in shape}
+    else:
+        # Fully hidden spawn has no visual horizontal information. Only use the
+        # standard spawn column, never guess an arbitrary invisible position.
+        origins={(3,0),(3,1)}
+    matches=[]
+    for x,y in origins:
+        coordinates=[(x+dx,y+dy) for dx,dy in shape]
+        if any(not 0<=xx<10 or not 0<=yy<22 for xx,yy in coordinates):continue
+        mask=np.zeros((20,10),bool)
+        for xx,yy in coordinates:
+            if yy>=2:mask[yy-2,xx]=True
+        if np.array_equal(mask,active) and not np.any(mask&locked):matches.append((x,y))
+    if len(matches)!=1:raise DetectionError('Falling piece position is ambiguous or unreadable')
+    return matches[0]
+
+
+def observe(image,config,locked,expected_piece=None,expected_rotation=0):
+    cells=board_cells(image,config['board']);occupied=cells>=0
+    locked=np.asarray(locked,dtype=bool)
+    if locked.shape!=(20,10):raise DetectionError('Expected a 20x10 locked board')
+    if np.any(locked & ~occupied):raise DetectionError('Locked board mismatch; restart from an empty game')
+    active=occupied & ~locked
+    colors=np.unique(cells[active])
+    if expected_piece is None:
+        if len(colors)!=1:raise DetectionError('Cannot identify initial active piece; make its spawn cells visible')
+        piece=int(colors[0])
+    else:
+        piece=int(expected_piece)
+        if len(colors)>1 or (len(colors)==1 and colors[0]!=piece):raise DetectionError('Unexpected active piece or board mismatch')
+    origin=locate_piece(cells,locked,piece,expected_rotation)
+    hold=piece_in_box(image,config['hold'],empty_allowed=True)
+    if len(config['queue'])!=5:raise DetectionError('Exactly five previews must be calibrated')
+    queue=tuple(piece_in_box(image,box) for box in config['queue'])
+    return Observation(locked.astype(np.uint8),piece,origin,hold,queue,expected_rotation)
+
+
+def environment(observation,model,combo=-1,b2b=0,clock=0.):
+    env=VersusBoard(seed=0,recovery_weight=model.recovery_weight,observation_version=model.observation_version)
+    env.board=[[0]*10 for _ in range(2)]+observation.board.tolist()
+    env.current_piece=observation.piece;env.current_pos=list(observation.origin);env.current_rotation=observation.rotation
+    env.queue=list(observation.queue);env.held_piece=observation.hold;env.hold_used=False
+    env.combo=combo;env.back_to_back=b2b;env.clock=clock
+    env.pending=[];env.garbage_queue=[]
+    # Explicit missing-opponent defaults. This is a legacy-input adapter, not
+    # opponent-blind retraining. Rules remain the balanced simulator proxy.
+    env.opponent_height=env.opponent_pending=0.;env.opponent_rate=1.
+    return env
+
+
+def choose(env,model,device='cpu',allow_hold=True):
+    entries=[(a,v) for a,v in env.get_next_states(include_hold=allow_hold).items() if 's' not in v[1]]
+    if not entries:raise DetectionError('No supported placement; soft-drop tucks are disabled in this prototype')
+    values=model.batch_predict([v[0] for _,v in entries],device)
+    action,(_,sequence)=entries[int(np.argmax(values))]
+    predicted=copy.deepcopy(env)
+    predicted.play_moves(action,mode='realistic',move_seq=sequence)
+    if any(any(row) for row in predicted.board[:2]) or predicted.game_over:
+        raise DetectionError('Predicted top-out/hidden occupancy; stop rather than assume unseen cells')
+    return action,list(sequence),predicted
+
+
+def read_queue(image,config):
+    return tuple(piece_in_box(image,box) for box in config['queue'])
+
+
+def reconcile_advance(image,config,previous,predicted=None):
+    """Accept the actual legal lock after a queue advance, not only our chosen lock.
+
+    Reconstruct combo/B2B only when all matching legal placements agree. This
+    avoids inventing tactical state after a missed rotation or uncertain spin.
+    """
+    queue=read_queue(image,config)
+    if queue[:4]!=tuple(previous.queue[1:]):
+        raise DetectionError('Queue changed by more than one known piece or game reset; cannot infer current piece safely')
+    current=previous.queue[0]
+    if predicted is not None:
+        try:
+            observation=observe(image,config,np.asarray(predicted.board[2:]),current)
+            if observation.hold==previous.held_piece:return observation,predicted.combo,predicted.back_to_back,False
+        except DetectionError:pass
+    # Try alternative legal placements against the screen. Pixel classification
+    # happens once; the candidate's own board provides an unambiguous active-piece mask.
+    cells=board_cells(image,config['board']);occupied=cells>=0;hold=piece_in_box(image,config['hold'],empty_allowed=True)
+    if hold!=previous.held_piece:raise DetectionError('Unexpected hold change during placement')
+    outcomes=[];observation=None
+    for action,(state,sequence) in previous.get_next_states(include_hold=False).items():
+        locked=np.asarray(state[0],dtype=bool)
+        if np.any(locked & ~occupied):continue
+        active=occupied & ~locked
+        if np.any(cells[active]!=current):continue
+        try:origin=locate_piece(cells,locked,current)
+        except DetectionError:continue
+        actual=copy.deepcopy(previous);actual.play_moves(action,mode='realistic',move_seq=sequence)
+        if actual.game_over or any(any(row) for row in actual.board[:2]):continue
+        outcomes.append((actual.combo,actual.back_to_back,locked.tobytes(),origin))
+        observation=Observation(locked.astype(np.uint8),current,origin,hold,queue)
+    if not outcomes:raise DetectionError('New queue observed, but board is not a recognizable legal placement')
+    if len(set(outcomes))!=1:raise DetectionError('New board has ambiguous combo/spin history; input remains paused')
+    return observation,outcomes[0][0],outcomes[0][1],True

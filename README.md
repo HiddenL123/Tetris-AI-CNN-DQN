@@ -6,6 +6,10 @@ The deliverable is the trained CNN. Search supplies reachable movement sequences
 
 ## Layout
 
+The Windows [Jstris pixel/keyboard prototype](docs/jstris_visual.md) supports calibration, read-only inspection, and bounded solo playback with falling-piece feedback. Live-client calibration and low-gravity verification are required.
+
+The opt-in [combined champion pruning pilot](docs/experiments/combined_pruning.md) preserves both trained branches, compares physically smaller copies, and uses a matched unpruned recovery control.
+
 | Path                            | Purpose                                                                   |
 | ------------------------------- | ------------------------------------------------------------------------- |
 | `tetris_ai/model.py`          | `MultiplayerCNN`, inference and weight-format checks                    |
@@ -269,6 +273,10 @@ python -m scripts.run_final_validation --output logs/final-validation-new
 
 Use `status.json` for progress, `progress_summary.json` for completed panels and `analysis.json` for the final matched comparison. The default95000-series seeds are now reserved for this run and become inspected when used.
 # One-hot DQN PBT continuation
+
+The opt-in `context_spatial_v2` and `champion_residual_v2` architectures, migration commands, JSON presets, compatibility checks and benchmarks are documented in [Context-Spatial integration](docs/experiments/context_spatial_v2/README.md). Existing architectures remain the defaults. Residual migration preserves the source policy initially and uses a frozen champion plus a trainable correction; it is a weights-only fresh start, not a full-state continuation. The standalone full-architecture experiment is supervised by `scripts.run_context_standalone`; inspect `logs/context-spatial-full-20261206/status.json` for live state. Charts: `python -m tensorboard.main --logdir logs/context-spatial-full-20261206/charts --port 6007`.
+
+[Best models](best_models/README.md) explains the curated archive and periodic completed-run cleanup commands. Archived files are immutable hard links; use a new training output directory when continuing them.
 
 An independent linear-policy experiment uses cross-entropy search to tune the existing five heuristic coefficients (no CNN or reward changes):
 

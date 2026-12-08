@@ -110,6 +110,41 @@ class DuelingDQNModel(nn.Module):
             return output.squeeze(-1).cpu().tolist()
 
 FORMAT_VERSION = 4
+CONFIGURABLE_ARCHITECTURES=('context_spatial_v2','champion_residual_v2','combined_pruned_v1')
+
+
+def canonical_model_config(architecture,config=None):
+    if architecture not in CONFIGURABLE_ARCHITECTURES:
+        if config:raise ValueError('This architecture does not accept model_config')
+        return {}
+    defaults=dict(width=64,compression=16,encoding='mask',cross_attention=True,
+                  self_attention=False,heads=4,film_bound=.1,auxiliary=False)
+    if architecture=='combined_pruned_v1':
+        defaults.update(base_projection=256,base_value_hidden=128,base_action_hidden=128,
+                        delta_hidden=128,row_channels=16,column_channels=16)
+    if config is not None and not isinstance(config,dict):raise ValueError('model_config must be a JSON object')
+    if config and set(config)-set(defaults):raise ValueError('Unknown model_config keys')
+    return defaults | (config or {})
+
+
+def checkpoint_model_config(checkpoint):
+    architecture=checkpoint.get('architecture','classic')
+    if architecture in CONFIGURABLE_ARCHITECTURES and not isinstance(checkpoint.get('model_config'),dict):
+        raise ValueError('Configurable architecture checkpoint is missing model_config')
+    return canonical_model_config(architecture,checkpoint.get('model_config'))
+
+
+def build_model(observation_version=4,architecture='classic',model_config=None):
+    config=canonical_model_config(architecture,model_config)
+    if architecture in CONFIGURABLE_ARCHITECTURES:
+        from .context_spatial import ContextSpatialV2,ChampionResidualV2
+        from .multiplayer import scalar_features
+        if architecture=='combined_pruned_v1':
+            from .pruned_combined import PrunedCombinedCNN
+            cls=PrunedCombinedCNN
+        else:cls=ContextSpatialV2 if architecture=='context_spatial_v2' else ChampionResidualV2
+        return cls(scalar_features(observation_version),observation_version,**config)
+    return MultiplayerCNN(observation_version,architecture)
 
 class PieceEncodedCNN(DuelingDQNModel):
     def __init__(self,version,kind):
@@ -230,7 +265,7 @@ def load_multiplayer_weights(path, device="cpu"):
         model.recovery_weight=0.
         model.observation_version=3
     elif version in (4, 5):
-        model=MultiplayerCNN(observation_version=version,architecture=checkpoint.get('architecture','classic')).to(device)
+        model=build_model(version,checkpoint.get('architecture','classic'),checkpoint_model_config(checkpoint)).to(device)
         model.recovery_weight=checkpoint["recovery_weight"]
     else:
         raise ValueError("Expected version-3, version-4 or version-5 multiplayer CNN weights")
