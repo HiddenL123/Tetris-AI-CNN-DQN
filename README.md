@@ -6,6 +6,18 @@ The deliverable is the trained CNN. Search supplies reachable movement sequences
 
 ## Layout
 
+Watch two saved models with persistent piece colors and grey garbage:
+
+```powershell
+python -m scripts.watch_model_match --first <first-model.pth> --second <second-model.pth> --start-paused
+```
+
+In the viewer, **Space** toggles autoplay, **N** advances one player turn plus scheduled opponent responses, and **Q/Escape** exits. Omit `--start-paused` to start automatically. The final board stays visible until dismissed. Colors are display-only and do not change model observations or game rules.
+
+**A** toggles movement animation for both models: hold, horizontal movement, rotations and the drop into place. Add `--animate` to start with animation enabled and `--move-delay-ms 60` to slow it down. Animation uses display copies and does not change match timing, decisions or rewards. Space/N during animation select the mode for the next turn; Q/Escape exits immediately.
+
+Each model has per-game clear counts on screen and in the final terminal summary: singles, doubles, triples, Tetrises, full T-spin singles/doubles/triples, and separate mini clears. Categories are exclusive and use the engine's attack/spin classification. Candidate search and animation previews never increment the live counts. The reusable `ClearCounts` helper is ready for later training integration; training charts are unchanged.
+
 The Windows [Jstris pixel/keyboard prototype](docs/jstris_visual.md) supports calibration, read-only inspection, and bounded solo playback with falling-piece feedback. Live-client calibration and low-gravity verification are required.
 
 The opt-in [combined champion pruning pilot](docs/experiments/combined_pruning.md) preserves both trained branches, compares physically smaller copies, and uses a matched unpruned recovery control.

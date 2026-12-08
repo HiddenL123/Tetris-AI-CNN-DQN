@@ -37,6 +37,7 @@ class VersusBoard(AdvEnv):
         self.pending = []
         self.clock = 0.
         self.last_lines = self.last_attack = 0
+        self.last_spin = 'No'
         self.sent = self.cancelled = self.received = self.generated = 0
         self.last_sent = self.last_cancelled = self.last_received = 0
         self.opponent_height = 0.
@@ -62,6 +63,7 @@ class VersusBoard(AdvEnv):
         result = super()._new_round(piece_fall,scoring)
         if piece_fall:
             self.last_lines,self.last_attack = lines,attack
+            self.last_spin = spin
             self.combo = self.combo+1 if lines else -1
             self.back_to_back = (b2b+1 if lines==4 or spin!="No" else 0) if lines else b2b
             self.generated += attack

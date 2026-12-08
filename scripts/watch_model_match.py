@@ -1,6 +1,7 @@
 """Watch two saved CNN policies play a multiplayer Tetris match."""
 
 import argparse
+import copy
 from pathlib import Path
 
 import cv2
@@ -8,9 +9,10 @@ import numpy as np
 import torch
 
 from tetris_ai.model import load_multiplayer_weights
-from tetris_ai.multiplayer import BattleMatch
+from tetris_ai.multiplayer import BattleMatch, VersusBoard
 from tetris_ai.rules import PROFILES
-from tetris_ai.tetris import PIECE_MASK, Tetris
+from tetris_ai.clear_counts import ClearCounts
+from tetris_ai.tetris import PIECE_MASK, Tetris, TETROMINOS
 
 
 CELL_SIZE = 28
@@ -19,12 +21,107 @@ MARGIN = 24
 GAP = 44
 SIDEBAR_WIDTH = 148
 HEADER_HEIGHT = 92
-FOOTER_HEIGHT = 104
+FOOTER_HEIGHT = 170
 PIECE_NAMES = ("I", "T", "L", "J", "Z", "S", "O")
 PIECE_COLORS = (
     (255, 255, 0), (180, 0, 180), (0, 165, 255), (255, 0, 0),
     (0, 0, 255), (0, 255, 0), (0, 255, 255),
 )
+GARBAGE_COLOR = (135, 135, 135)
+
+
+class ColoredBoard(VersusBoard):
+    """Viewer-only cell provenance; occupancy/rules/observations stay unchanged."""
+
+    def reset(self):
+        result=super().reset()
+        self.cell_colors=np.where(np.asarray(self.board)==self.MAP_BLOCK,8,0).astype(np.uint8)
+        self.clear_counts=ClearCounts()
+        return result
+
+    def play_moves(self,action,render=False,mode='fast',move_seq=None):
+        animate=getattr(self,'placement_animation',None)
+        if animate is not None:animate(self,action,list(move_seq or [' ']))
+        return super().play_moves(action,render=render,mode=mode,move_seq=move_seq)
+
+    def _new_round(self, piece_fall=False, scoring=True):
+        colors = getattr(self, 'cell_colors', None)
+        if piece_fall and colors is not None:
+            colors = colors.copy()
+            placed = np.asarray(self.board).copy()
+            for dx, dy in TETROMINOS[self.current_piece][self.current_rotation]:
+                x, y = self.current_pos[0]+dx, self.current_pos[1]+dy
+                colors[y, x] = self.current_piece+1
+                placed[y, x] = 1
+            keep = ~np.all(placed == self.MAP_BLOCK, axis=1)
+            remaining = colors[keep]
+            colors = np.concatenate((np.zeros((len(colors)-len(remaining),10),dtype=np.uint8),remaining))
+        result = super()._new_round(piece_fall, scoring)
+        if piece_fall and colors is not None:
+            self.cell_colors = colors
+        if piece_fall and hasattr(self,'clear_counts'):
+            self.clear_counts.record(self.last_lines,self.last_spin)
+        return result
+
+    def resolve_garbage(self, rng):
+        result = super().resolve_garbage(rng)
+        received = min(self.last_received, self.BOARD_HEIGHT)
+        if received:
+            garbage = np.where(np.asarray(self.board[-received:]) == self.MAP_BLOCK,8,0).astype(np.uint8)
+            self.cell_colors = np.concatenate((self.cell_colors[received:],garbage))
+        return result
+
+
+def track_colors(board):
+    board.__class__ = ColoredBoard
+    # Any cells already present when viewing starts have unknown provenance.
+    board.cell_colors = np.where(np.asarray(board.board)==board.MAP_BLOCK,8,0).astype(np.uint8)
+    board.clear_counts = ClearCounts()
+
+
+def board_pixels(board):
+    palette = np.asarray([(24,24,24),*PIECE_COLORS,GARBAGE_COLOR],dtype=np.uint8)
+    occupied = np.asarray(board.board)==board.MAP_BLOCK
+    colors = getattr(board,'cell_colors',np.where(occupied,8,0)).copy()
+    colors[~occupied]=0
+    colors[occupied & (colors==0)]=8
+    for dx,dy in TETROMINOS[board.current_piece][board.current_rotation]:
+        x,y=board.current_pos[0]+dx,board.current_pos[1]+dy
+        if 0<=x<10 and 0<=y<board.BOARD_HEIGHT and not occupied[y,x]:
+            colors[y,x]=board.current_piece+1
+    return palette[colors[board.hidden_rows:]]
+
+
+def playback_control(key,autoplay):
+    """Returns mode, permission for one simulation turn, and stop request."""
+    if key in (ord('q'),27):return autoplay,False,True
+    if key==ord(' '):return not autoplay,False,False
+    if key in (ord('n'),ord('N')):return False,True,False
+    return autoplay,autoplay,False
+
+
+def animate_placement(board,action,sequence,show):
+    """Play the legal path on a display copy; simulation advances only afterward."""
+    preview=copy.deepcopy(board)
+    if action is not None and action[2]:
+        preview.hold_piece()
+        if not show(preview) or preview.game_over:return
+    for key in sequence:
+        if key==' ':
+            while preview.is_valid_position(preview._get_rotated_piece(preview.current_rotation),
+                                            [preview.current_pos[0],preview.current_pos[1]+1]):
+                preview.move_down(1)
+                if not show(preview):return
+            preview.hard_drop(list(preview.current_pos),preview.current_rotation)
+            show(preview)
+            return
+        movement={'a':([-1,0],0),'d':([1,0],0),'s':([0,1],0),'q':([0,0],-90),'e':([0,0],90)}
+        if not preview.move(*movement[key]):raise RuntimeError('Invalid animation path')
+        if not show(preview):return
+
+
+class ViewerStopped(Exception):
+    pass
 
 
 class CountedModel:
@@ -97,7 +194,7 @@ def render_sidebar(image, board, x, y):
                 cv2.FONT_HERSHEY_SIMPLEX, .38, (205, 205, 205), 1, cv2.LINE_AA)
 
 
-def compose_match_frame(env, first_name, second_name, seed):
+def compose_match_frame(env, first_name, second_name, seed, autoplay=True, animate=False):
     board_width = Tetris.BOARD_WIDTH * CELL_SIZE
     board_height = (env.player.BOARD_HEIGHT - env.player.hidden_rows) * CELL_SIZE
     panel_width = SIDEBAR_WIDTH + board_width
@@ -108,8 +205,6 @@ def compose_match_frame(env, first_name, second_name, seed):
     width = MARGIN * 2 + panel_width * 2 + GAP
     height = HEADER_HEIGHT + board_height + FOOTER_HEIGHT
     image = np.full((height, width, 3), (32, 32, 32), dtype=np.uint8)
-    palette = np.asarray([Tetris.COLORS[i] for i in range(len(Tetris.COLORS))],
-                         dtype=np.uint8)[:, ::-1]
 
     for board_x, sidebar_x, board, name in (
         (first_board_x, MARGIN, env.player, first_name),
@@ -122,8 +217,7 @@ def compose_match_frame(env, first_name, second_name, seed):
                     (board_x, 50), cv2.FONT_HERSHEY_SIMPLEX, .44,
                     (205, 205, 205), 1, cv2.LINE_AA)
 
-        cells = np.asarray(board._get_complete_board(), dtype=np.uint8)[board.hidden_rows:]
-        rendered = cv2.resize(palette[cells], (board_width, board_height),
+        rendered = cv2.resize(board_pixels(board), (board_width, board_height),
                               interpolation=cv2.INTER_NEAREST)
         y = HEADER_HEIGHT
         image[y:y + board_height, board_x:board_x + board_width] = rendered
@@ -145,27 +239,34 @@ def compose_match_frame(env, first_name, second_name, seed):
                     .39, (225, 225, 225), 1, cv2.LINE_AA)
         cv2.putText(image, second_stats, (board_x, footer_y + 23), cv2.FONT_HERSHEY_SIMPLEX,
                     .39, (225, 225, 225), 1, cv2.LINE_AA)
+        counts=getattr(board,'clear_counts',None)
+        if counts is not None:
+            for index,line in enumerate(counts.display_lines()):
+                cv2.putText(image,line,(board_x,footer_y+46+index*19),cv2.FONT_HERSHEY_SIMPLEX,
+                            .37,(225,225,225),1,cv2.LINE_AA)
 
     status = env.outcome.upper() if env.outcome else "LIVE"
     match_info = (f"{env.profile.upper()}  Seed {seed}  "
                   f"Placements {env.pieces}  Clock {env.clock:.1f}  {status}")
     cv2.putText(image, match_info, (MARGIN, height - 12),
                 cv2.FONT_HERSHEY_SIMPLEX, .42, (205, 205, 205), 1, cv2.LINE_AA)
-    cv2.putText(image, "Q / Esc: stop", (width - 150, height - 12),
+    controls = f"{'AUTO' if autoplay else 'PAUSED'} | Space: toggle | N: step | A: animation {'ON' if animate else 'OFF'} | Q/Esc: stop"
+    cv2.putText(image, controls, (MARGIN, height - 35),
                 cv2.FONT_HERSHEY_SIMPLEX, .42, (205, 205, 205), 1, cv2.LINE_AA)
     return image
 
 
-def render_match(env, first_name, second_name, seed, delay_ms):
-    image = compose_match_frame(env, first_name, second_name, seed)
+def render_match(env, first_name, second_name, seed, delay_ms, autoplay=True, animate=False):
+    image = compose_match_frame(env, first_name, second_name, seed, autoplay,animate)
     window = "Tetris model match"
     cv2.imshow(window, image)
-    key = cv2.waitKey(delay_ms) & 0xFF
-    return key in (ord("q"), 27)
+    key = cv2.waitKey(max(1,delay_ms) if autoplay else 30) & 0xFF
+    if cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1:return 27
+    return key
 
 
 def main(args):
-    if args.max_pieces <= 0 or args.delay_ms < 0 or args.threads <= 0:
+    if args.max_pieces <= 0 or args.delay_ms < 0 or args.threads <= 0 or args.move_delay_ms<1:
         raise ValueError("max-pieces and threads must be positive; delay-ms cannot be negative")
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -188,16 +289,46 @@ def main(args):
     )
     second_policy = CountedModel(second)
     env.set_opponent_model(second_policy)
+    track_colors(env.player)
+    track_colors(env.enemy)
 
     print(f"Match: {first_name} vs {second_name}; profile={args.profile}, seed={args.seed}", flush=True)
     stopped = False
+    autoplay = not args.start_paused
+    animate=args.animate and not args.headless
+    def placement_animation(board,action,sequence):
+        nonlocal autoplay,animate
+        if not animate:return
+        side='player' if board is env.player else 'enemy'
+        def show(preview):
+            nonlocal autoplay,animate
+            original=getattr(env,side)
+            try:
+                setattr(env,side,preview)
+                # Finish the current turn when stepping; Space changes the mode
+                # for the next turn, while Q/Escape exits immediately.
+                key=render_match(env,first_name,second_name,args.seed,args.move_delay_ms,True,animate)
+            finally:setattr(env,side,original)
+            if key in (ord('q'),27):raise ViewerStopped()
+            if key in (ord('a'),ord('A')):animate=not animate
+            if key==ord(' '):autoplay=not autoplay
+            if key in (ord('n'),ord('N')):autoplay=False
+            return animate
+        animate_placement(board,action,sequence,show)
+    env.player.placement_animation=placement_animation
+    env.enemy.placement_animation=placement_animation
     try:
         if args.headless:
             compose_match_frame(env, first_name, second_name, args.seed)
-        else:
-            stopped = render_match(env, first_name, second_name, args.seed, args.delay_ms)
         with torch.inference_mode():
             while env.outcome is None and not stopped:
+                if not args.headless:
+                    key = render_match(env,first_name,second_name,args.seed,args.delay_ms,autoplay,animate)
+                    if key in (ord('a'),ord('A')):
+                        animate=not animate
+                        continue
+                    autoplay,advance,stopped = playback_control(key,autoplay)
+                    if stopped or not advance:continue
                 entries = list(env.get_next_states().items())
                 if not entries:
                     raise RuntimeError("The first model has no legal placement before a match outcome")
@@ -206,8 +337,11 @@ def main(args):
                 index = max(range(len(values)), key=values.__getitem__)
                 action, (_, sequence) = entries[index]
                 env.step(action, sequence, mode="realistic", opponent_model=second_policy)
-                if not args.headless:
-                    stopped = render_match(env, first_name, second_name, args.seed, args.delay_ms)
+            if not args.headless and env.outcome is not None:
+                print('Match finished. Press Q/Escape or close the window.',flush=True)
+                while render_match(env,first_name,second_name,args.seed,30,False) not in (ord('q'),27):pass
+    except ViewerStopped:
+        stopped=True
     finally:
         if not args.headless:
             cv2.destroyAllWindows()
@@ -222,6 +356,9 @@ def main(args):
           f"cancelled={env.player.cancelled}, received={env.player.received}", flush=True)
     print(f"{second_name}: placements={second_policy.moves}, sent={env.enemy.sent}, "
           f"cancelled={env.enemy.cancelled}, received={env.enemy.received}", flush=True)
+    for name,board in ((first_name,env.player),(second_name,env.enemy)):
+        print(f"{name} clear counts{' (partial match)' if stopped else ''}:",flush=True)
+        for line in board.clear_counts.display_lines():print('  '+line,flush=True)
 
 
 if __name__ == "__main__":
@@ -237,4 +374,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", choices=("cpu", "cuda"))
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--start-paused", action="store_true", help="Start in single-step mode; Space toggles autoplay, N advances one player turn and opponent response(s)")
+    parser.add_argument('--animate',action='store_true',help='Show movements, rotations, hold and drop for both models; A toggles live')
+    parser.add_argument('--move-delay-ms',type=int,default=35,help='Delay per animation movement/drop row (default35ms); display only')
     main(parser.parse_args())
