@@ -1,0 +1,10 @@
+{
+  "width": 64,
+  "compression": 16,
+  "encoding": "mask",
+  "cross_attention": true,
+  "self_attention": false,
+  "heads": 4,
+  "film_bound": 0.1,
+  "auxiliary": false
+}

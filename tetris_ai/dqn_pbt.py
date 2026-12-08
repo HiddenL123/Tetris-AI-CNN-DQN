@@ -8,8 +8,10 @@ from .learning import UpdateMetrics
 
 
 def validate(checkpoint, allow_frozen=False):
-    if checkpoint.get('format_version')!=4 or checkpoint.get('architecture','classic') not in ('classic','classic_onehot'):
-        raise ValueError('DQN PBT requires classic or classic_onehot observation4 state')
+    from .model import checkpoint_model_config
+    if checkpoint.get('format_version') not in (4,5) or checkpoint.get('architecture','classic') not in ('classic','classic_onehot','context_spatial_v2','champion_residual_v2','combined_pruned_v1'):
+        raise ValueError('Unsupported DQN PBT architecture or observation version')
+    checkpoint_model_config(checkpoint)
     for key in ['online','target','optimizer','replay','step','epsilon_val','training_state']:
         if key not in checkpoint:raise ValueError('Missing DQN state: '+key)
     frozen = checkpoint['training_state'].get('frozen_opponents')
@@ -38,7 +40,10 @@ def branch_checkpoint(recipient,rate,seed=None,donor=None,cuda=False,allow_froze
             if signature(recipient) != signature(donor):
                 raise ValueError('Frozen opponent pools must match for PBT transfer')
         if donor.get('architecture','classic')!=recipient.get('architecture','classic'):
-            raise ValueError('PBT cannot mix numeric and one-hot model architectures')
+            raise ValueError('PBT cannot mix model architectures')
+        from .model import checkpoint_model_config
+        if donor['format_version']!=recipient['format_version'] or checkpoint_model_config(donor)!=checkpoint_model_config(recipient):
+            raise ValueError('PBT requires matching observation version and model_config')
         if seed is not None or donor['step']!=recipient['step']:
             raise ValueError('Exploitation retains recipient RNG and requires aligned steps')
         keys=['batch_size','train_every','memory','warmup','recovery_weight','teacher_probability',
@@ -77,6 +82,7 @@ def branch_checkpoint(recipient,rate,seed=None,donor=None,cuda=False,allow_froze
         result['opponent'] = active.state_dict() if active is not None else None
         result['opponent_observation_version'] = active.observation_version if active is not None else None
         result['opponent_architecture'] = active.architecture if active is not None else None
+        result['opponent_model_config'] = getattr(active,'model_config',{}) if active is not None else None
         result['opponent_recovery_weight'] = active.recovery_weight if active is not None else None
     result['candidates']=result['env'].get_next_states()
     result['training_state']['teacher_episode']=py_rng.random()<result['config']['teacher_probability']

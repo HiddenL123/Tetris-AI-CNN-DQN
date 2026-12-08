@@ -1,0 +1,158 @@
+import unittest
+from unittest.mock import Mock,patch
+import cv2
+import numpy as np
+from tetris_ai.tetris import TETROMINOS
+from tetris_ai.visual_client import HUES,DetectionError,observe,environment,choose,reconcile_advance
+
+
+def frame(piece=1,y=2,locked=None,hold=-1,queue=(0,1,2,3,4),x=3,rotation=0):
+    image=np.zeros((250,230,3),np.uint8)
+    config=dict(board=[0,0,120,240],hold=[140,0,30,30],queue=[[180,40*i,30,30] for i in range(5)])
+    colors=[cv2.cvtColor(np.array([[[h,255,240]]],np.uint8),cv2.COLOR_HSV2RGB)[0,0] for h in HUES]
+    if locked is not None:
+        for row,col in np.argwhere(locked):image[row*12:(row+1)*12,col*12:(col+1)*12]=colors[3]
+    for dx,dy in TETROMINOS[piece][rotation]:
+        row=y+dy-2;col=x+dx
+        if row>=0:image[row*12:(row+1)*12,col*12:(col+1)*12]=colors[piece]
+    for box,p in zip([config['hold'],*config['queue']],[hold,*queue]):
+        x,y0,w,h=box
+        if p!=-1:image[y0+5:y0+h-5,x+5:x+w-5]=colors[p]
+    return image,config
+
+
+class VisualClientTests(unittest.TestCase):
+    def test_falling_and_rotated_piece_pose_is_reconstructed(self):
+        for piece in range(7):
+            for rotation in (0,90,180,270):
+                image,config=frame(piece=piece,x=1,y=8,rotation=rotation)
+                seen=observe(image,config,np.zeros((20,10)),piece,rotation)
+                self.assertEqual(seen.origin,(1,8));self.assertEqual(seen.rotation,rotation)
+                env=environment(seen,Mock(recovery_weight=1.,observation_version=4))
+                self.assertEqual(env.current_pos,[1,8]);self.assertEqual(env.current_rotation,rotation)
+
+    def test_gravity_replans_and_automatic_lock_cancels_stale_keys(self):
+        from scripts.jstris_visual import execute_observed
+        image,config=frame();seen=observe(image,config,np.zeros((20,10)))
+        model=Mock(recovery_weight=1.,observation_version=4)
+        model.batch_predict.side_effect=lambda states,device:np.zeros(len(states))
+        env=environment(seen,model)
+        _,sequence,predicted=choose(env,model,allow_hold=False)
+        falling,_=frame(y=7);keyboard=Mock()
+        with patch('scripts.jstris_visual.screenshot',return_value=falling):
+            _,cancelled,replans,executed=execute_observed(config,env,sequence,predicted,model,keyboard)
+        self.assertFalse(cancelled);self.assertEqual(replans,1);self.assertEqual(executed,[' '])
+        keyboard.tap.assert_called_once_with(' ')
+        advanced,_=frame(piece=0,queue=(1,2,3,4,5));keyboard.reset_mock()
+        with patch('scripts.jstris_visual.screenshot',return_value=advanced):
+            _,cancelled,_,executed=execute_observed(config,env,['a',' '],predicted,model,keyboard)
+        self.assertTrue(cancelled);self.assertEqual(executed,[]);keyboard.tap.assert_not_called()
+
+    def test_stable_observation_allows_vertical_gravity_motion(self):
+        from scripts.jstris_visual import stable
+        first,config=frame(y=4);second,_=frame(y=5);config['screen_size']=list(first.shape[:2])
+        with patch('scripts.jstris_visual.screenshot',side_effect=[first,second]),patch('scripts.jstris_visual.time.sleep'):
+            result=stable(config,np.zeros((20,10)),1,Mock())
+        self.assertEqual(result.origin,(3,5))
+
+    def test_wait_for_queue_advance_sends_no_repeat_commands(self):
+        from scripts.jstris_visual import wait_for_advance
+        image,config=frame();config['screen_size']=list(image.shape[:2])
+        seen=observe(image,config,np.zeros((20,10)))
+        previous=Mock(queue=[0,1,2,3,4]);keyboard=Mock()
+        result=(seen,-1,0,True)
+        with patch('scripts.jstris_visual.screenshot',return_value=image), \
+             patch('scripts.jstris_visual.read_queue',side_effect=[(0,1,2,3,4),(1,2,3,4,5),(1,2,3,4,5)]), \
+             patch('scripts.jstris_visual.reconcile_advance',return_value=result) as reconcile, \
+             patch('scripts.jstris_visual.time.sleep'):
+            actual=wait_for_advance(config,previous,None,keyboard)
+        self.assertIs(actual,result);self.assertEqual(reconcile.call_count,2)
+        keyboard.tap.assert_not_called()
+
+    def test_queue_advance_recovers_actual_placement_instead_of_expected_one(self):
+        import copy
+        image,config=frame()
+        obs=observe(image,config,np.zeros((20,10)))
+        model=Mock(recovery_weight=1.,observation_version=4)
+        previous=environment(obs,model)
+        entries=list(previous.get_next_states(include_hold=False).items())
+        action,(_,sequence)=entries[0]
+        predicted=copy.deepcopy(previous);predicted.play_moves(action,mode='realistic',move_seq=sequence)
+        alternative=next((a,v) for a,v in entries if not np.array_equal(v[0][0],np.asarray(predicted.board[2:])))
+        actual=copy.deepcopy(previous);actual.play_moves(alternative[0],mode='realistic',move_seq=alternative[1][1])
+        next_queue=tuple(previous.queue[1:]+[5])
+        image,config=frame(piece=previous.queue[0],y=1,locked=np.asarray(actual.board[2:]),queue=next_queue)
+        seen,combo,b2b,changed=reconcile_advance(image,config,previous,predicted)
+        self.assertTrue(changed);np.testing.assert_array_equal(seen.board,actual.board[2:])
+        self.assertEqual((combo,b2b),(actual.combo,actual.back_to_back))
+        self.assertEqual(previous.queue,list(obs.queue));self.assertEqual(sum(map(sum,previous.board)),0)
+        image,config=frame(piece=previous.queue[0],y=1,locked=np.asarray(predicted.board[2:]),queue=next_queue)
+        self.assertFalse(reconcile_advance(image,config,previous,predicted)[3])
+        image,config=frame(queue=(6,5,4,3,2))
+        with self.assertRaises(DetectionError):reconcile_advance(image,config,previous,predicted)
+
+    def test_timing_variation_preserves_ceiling_and_independent_rng(self):
+        import random
+        from scripts.jstris_visual import sample_timing
+        before=random.getstate();rng=random.Random(12)
+        timings=[sample_timing(rng,1.,150.,.2) for _ in range(100)]
+        self.assertTrue(all(.12<=reaction<=.18 and 1.<=interval<=1.2 for reaction,interval in timings))
+        self.assertGreater(len(set(timings)),1)
+        other=random.Random(12)
+        self.assertEqual(timings,[sample_timing(other,1.,150.,.2) for _ in range(100)])
+        self.assertEqual(sample_timing(other,1.,150.,0.),(.15,1.))
+        self.assertEqual(before,random.getstate())
+
+    def test_keyboard_focus_guard_and_release_on_interrupt_without_real_input(self):
+        from scripts.jstris_visual import Keyboard
+        user=Mock();user.GetForegroundWindow.return_value=42;user.GetAsyncKeyState.return_value=0
+        user.SendInput.return_value=1
+        config=dict(window_rect=[0,0,800,600],keys={'a':'LEFT','d':'RIGHT','q':'Z','e':'UP','c':'C',' ':'SPACE'},
+                    tap_seconds=.045,gap_seconds=.06)
+        with patch('scripts.jstris_visual.title',return_value='Jstris'),patch('scripts.jstris_visual.geometry',return_value=config['window_rect']):
+            keyboard=Keyboard(user,42,config)
+            user.GetForegroundWindow.return_value=43
+            with self.assertRaises(DetectionError):keyboard.tap('a')
+            user.SendInput.assert_not_called()
+            user.GetForegroundWindow.return_value=42
+            with patch.object(keyboard,'wait',side_effect=DetectionError('stop')):
+                with self.assertRaises(DetectionError):keyboard.tap('a')
+            self.assertEqual(user.SendInput.call_count,2) # down followed by unconditional up
+
+    def test_piece_ids_and_partial_spawn_visible_only(self):
+        for piece in range(7):
+            for y in (0,1,2):
+                image,config=frame(piece,y)
+                obs=observe(image,config,np.zeros((20,10)),piece)
+                self.assertEqual(obs.piece,piece);self.assertEqual(obs.origin,(3,y))
+                self.assertEqual(obs.queue,(0,1,2,3,4));self.assertEqual(obs.hold,-1)
+                self.assertEqual(int(obs.board.sum()),0)
+
+    def test_mismatch_ghost_and_ambiguous_pixels_stop(self):
+        locked=np.zeros((20,10),np.uint8);locked[19,0]=1
+        image,config=frame(locked=locked)
+        observe(image,config,locked)
+        with self.assertRaises(DetectionError):observe(image,config,np.zeros((20,10)))
+        image[228:240,:12]=0
+        with self.assertRaises(DetectionError):observe(image,config,locked)
+        image,config=frame();image[120:132,60:72]=[160,160,160]
+        with self.assertRaises(DetectionError):observe(image,config,np.zeros((20,10)))
+
+    def test_reconstruction_and_move_prediction_do_not_mutate_observation(self):
+        image,config=frame(hold=6)
+        obs=observe(image,config,np.zeros((20,10)))
+        class Model:
+            recovery_weight=1.;observation_version=4
+            def batch_predict(self,states,device):return np.zeros(len(states))
+        env=environment(obs,Model(),combo=2,b2b=1)
+        self.assertEqual(env.queue,list(obs.queue));self.assertEqual(env.held_piece,6)
+        self.assertEqual(env.current_pos,[3,2]);self.assertEqual(env.combo,2)
+        self.assertFalse(any(any(row) for row in env.board[:2]))
+        action,sequence,predicted=choose(env,Model(),allow_hold=False)
+        self.assertNotIn('s',sequence);self.assertEqual(sequence[-1],' ')
+        self.assertFalse(action[2]);self.assertEqual(sum(map(sum,predicted.board)),4)
+        self.assertEqual(sum(map(sum,env.board)),0)
+        self.assertEqual(predicted.current_piece,obs.queue[0])
+
+
+if __name__=='__main__':unittest.main()

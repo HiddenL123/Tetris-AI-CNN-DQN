@@ -19,7 +19,15 @@ def write_json(path, value):
     path = Path(path)
     temp = path.with_suffix(path.suffix+'.tmp')
     temp.write_text(json.dumps(value, indent=2))
-    temp.replace(path)
+    # Windows readers/indexers may briefly deny replacement of an open JSON.
+    # Preserve atomic publication; persistent permission failures still surface.
+    for attempt in range(6):
+        try:
+            temp.replace(path)
+            break
+        except PermissionError:
+            if attempt==5:raise
+            time.sleep(.05 * 2**attempt)
 
 
 def panel(target, destination, episodes=3, max_pieces=500, seed_start=60000, learner=None, opponent_models=None):

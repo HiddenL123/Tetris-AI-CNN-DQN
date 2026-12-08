@@ -13,7 +13,7 @@ from tetris_ai.multiplayer import BattleMatch, OPPONENTS, heuristic_choice
 from tetris_ai.learning import UpdateMetrics
 import json
 from tetris_ai.rules import PROFILES
-from tetris_ai.model import MultiplayerCNN
+from tetris_ai.model import MultiplayerCNN,build_model,canonical_model_config,checkpoint_model_config
 from tetris_ai import native_search
 from tetris_ai.logs import CustomTensorBoard
 from tetris_ai.evaluation import evaluate_model, summarize, selection_score
@@ -26,6 +26,7 @@ from tetris_ai.training_metrics import EpisodeWindow
 def save_weights(path, model):
     torch.save({"format_version": model.observation_version, "state_dict": model.state_dict(),
                 "architecture":getattr(model,'architecture','classic'),
+                "model_config":getattr(model,'model_config',{}),
                 "recovery_weight": model.recovery_weight}, path)
 
 def save_checkpoint(path, agent, env, candidates, config, pool=None, opponent=None, training_state=None):
@@ -33,12 +34,14 @@ def save_checkpoint(path, agent, env, candidates, config, pool=None, opponent=No
     temporary = path.with_suffix(path.suffix + '.tmp')
     torch.save(dict(format_version=agent.model.observation_version, online=agent.model.state_dict(),
         architecture=getattr(agent.model,'architecture','classic'),
+        model_config=getattr(agent.model,'model_config',{}),
         target=agent.target_model.state_dict(), optimizer=agent.model.optimizer.state_dict(),
         replay=agent.memory.state_dict(), step=agent.step, epsilon_val=agent.epsilon_val,
         env=env, candidates=candidates, config=config, training_state=training_state,
         pool=pool or [], opponent=opponent.state_dict() if opponent is not None else None,
         opponent_observation_version=opponent.observation_version if opponent is not None else None,
         opponent_architecture=getattr(opponent,'architecture','classic') if opponent is not None else None,
+        opponent_model_config=getattr(opponent,'model_config',{}) if opponent is not None else None,
         opponent_recovery_weight=opponent.recovery_weight if opponent is not None else None,
         python_rng=random.getstate(), numpy_rng=np.random.get_state(),
         torch_rng=torch.get_rng_state(),
@@ -86,6 +89,15 @@ def validate(agent, args, run, log, training_state):
 
 
 def train(args):
+    if args.resume and args.init_weights:
+        raise ValueError('--init-weights is a fresh optimizer/replay start, not --resume')
+    if args.learning_rate is not None and (not math.isfinite(args.learning_rate) or args.learning_rate<=0):
+        raise ValueError('Learning rate must be positive and finite')
+    if args.resume and args.learning_rate is not None:
+        raise ValueError('Resume restores Adam rate; use explicit --branch-config for rate changes')
+    if args.init_epsilon is not None and (not args.init_weights or not 0<=args.init_epsilon<=1):
+        raise ValueError('--init-epsilon requires --init-weights and a value in [0,1]')
+    requested_config=json.loads(Path(args.model_config).read_text()) if args.model_config else None
     branch_config = None
     if args.branch_opponents:
         if not args.resume or not args.output:
@@ -149,18 +161,42 @@ def train(args):
         if args.architecture is not None and args.architecture!=architecture:
             raise ValueError('Cannot change architecture when resuming a full checkpoint')
         args.architecture=architecture
+        saved_config=checkpoint_model_config(checkpoint)
+        if requested_config is not None and canonical_model_config(architecture,requested_config)!=saved_config:
+            raise ValueError('Cannot change model_config on full-state resume')
+        args.model_config=saved_config
     else:
+        initial_weights=None
+        if args.init_weights:
+            initial_weights=torch.load(args.init_weights,map_location='cpu',weights_only=True)
+            if initial_weights.get('algorithm')=='ppo' or initial_weights.get('format_version') not in (4,5):
+                raise ValueError('DQN initialization requires version4/5 DQN weights')
+            version=initial_weights['format_version'];architecture=initial_weights.get('architecture','classic')
+            if args.architecture not in (None,architecture) or args.observation_version not in (None,version):
+                raise ValueError('Initialization weights must match architecture and observation version')
+            args.architecture=architecture;args.observation_version=version
+            saved_config=checkpoint_model_config(initial_weights)
+            if requested_config is not None and canonical_model_config(architecture,requested_config)!=saved_config:
+                raise ValueError('Initialization weights must match model_config')
+            requested_config=saved_config
+            args.recovery_weight=initial_weights['recovery_weight']
         args.observation_version = args.observation_version or 4
         args.architecture=args.architecture or 'classic'
+        args.model_config=canonical_model_config(args.architecture,requested_config)
+        if args.architecture=='champion_residual_v2' and initial_weights is None:
+            raise ValueError('Residual training requires migrated champion weights via --init-weights')
     random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
     torch.set_num_threads(args.threads)
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     run = Path(args.output or ("logs/cnn-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")))
     run.mkdir(parents=True, exist_ok=True)
     agent = DDQNAgent(device=device, mem_size=args.memory, replay_start_size=args.warmup,
-                      discount=.99, update_target_every=1000, model=MultiplayerCNN(args.observation_version,args.architecture),
+                      discount=.99, update_target_every=1000, model=build_model(args.observation_version,args.architecture,args.model_config),
                       candidate_batch_size=args.candidate_batch_size,
-                      epsilon_val=[(0,1.),(args.epsilon_decay_steps,.1),(args.epsilon_final_steps,.05)])
+                      epsilon_val=([(0,args.init_epsilon),(args.epsilon_final_steps,args.init_epsilon)]
+                                   if args.init_epsilon is not None else [(0,1.),(args.epsilon_decay_steps,.1),(args.epsilon_final_steps,.05)]))
+    if args.learning_rate is not None:
+        for group in agent.model.optimizer.param_groups:group['lr']=args.learning_rate
     env = BattleMatch(profile=args.profile, opponent=args.opponent, seed=args.seed,
                       max_pieces=args.max_pieces, player_pps=args.player_pps, vary=args.vary_rules,
                       recovery_weight=args.recovery_weight,recovery_probability=args.recovery_probability,
@@ -171,6 +207,13 @@ def train(args):
     training_state = {"updates":UpdateMetrics(), "rewards":UpdateMetrics(),
                       "teacher_episode":random.random()<args.teacher_probability,
                       "episode_teacher_moves":0}
+    if not args.resume and initial_weights is not None:
+        import hashlib
+        agent.model.load_state_dict(initial_weights['state_dict'])
+        agent.target_model.load_state_dict(agent.model.state_dict())
+        training_state['weights_only_origin']=dict(path=str(Path(args.init_weights).resolve()),
+            sha256=hashlib.sha256(Path(args.init_weights).read_bytes()).hexdigest(),fresh_optimizer=True,
+            fresh_replay=True,target_initialized_from_online=True,metadata=initial_weights.get('migration'))
     if args.resume:
         # Full training checkpoints contain Python RNG/environment objects. Only load your own files.
         old = checkpoint["config"]
@@ -188,8 +231,9 @@ def train(args):
         agent.replay_start_size=args.warmup
         pool=checkpoint.get("pool", [])
         if checkpoint.get("opponent") is not None and not checkpoint.get('training_state', {}).get('frozen_opponents'):
-            opponent=MultiplayerCNN(checkpoint.get('opponent_observation_version') or args.observation_version,
-                                    checkpoint.get('opponent_architecture') or 'classic').to(device).eval()
+            opponent=build_model(checkpoint.get('opponent_observation_version') or args.observation_version,
+                                    checkpoint.get('opponent_architecture') or 'classic',
+                                    checkpoint.get('opponent_model_config')).to(device).eval()
             opponent.load_state_dict(checkpoint["opponent"])
             opponent.recovery_weight=checkpoint.get('opponent_recovery_weight', args.recovery_weight)
             opponent.requires_grad_(False)
@@ -321,7 +365,7 @@ def train(args):
                 if frozen is not None:
                     opponent = frozen.choose(env)
                 elif pool and random.random() < args.self_play_probability:
-                    opponent=MultiplayerCNN(args.observation_version,args.architecture).to(device).eval()
+                    opponent=build_model(args.observation_version,args.architecture,args.model_config).to(device).eval()
                     opponent.load_state_dict(random.choice(pool))
                     opponent.recovery_weight=args.recovery_weight
                     opponent.requires_grad_(False)
@@ -382,7 +426,11 @@ def parser():
     p.add_argument("--output")
     p.add_argument('--tensorboard-dir', help='Optional dedicated chart directory; checkpoints still use --output')
     p.add_argument("--resume")
-    p.add_argument('--architecture',choices=['classic','classic_small','classic_onehot','residual_context','blind_onehot','blind_piece_mask'],default=None,
+    p.add_argument('--init-weights', help='Weights-only warm start with fresh Adam, target=online, empty replay and step0; not a full resume')
+    p.add_argument('--init-epsilon', type=float, help='Explicit constant exploration for a weights-only warm start; otherwise retain default fresh schedule')
+    p.add_argument('--learning-rate', type=float, help='Fresh-run Adam rate; full resume restores saved rate instead')
+    p.add_argument('--model-config', help='JSON file configuring the opt-in context-spatial architectures; resume must match saved config')
+    p.add_argument('--architecture',choices=['classic','classic_small','classic_onehot','residual_context','blind_onehot','blind_piece_mask','context_spatial_v2','champion_residual_v2','combined_pruned_v1'],default=None,
                    help='CNN architecture; fresh default classic, resume restores saved architecture')
     p.add_argument('--branch-config', '--branch-opponents', dest='branch_opponents',
                    help='Explicit resume experiment JSON: fixed opponents and optional learning_rate/eval_every/save_best_checkpoint/replay_retention_fraction; requires a new output directory')

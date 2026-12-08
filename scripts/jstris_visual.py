@@ -1,0 +1,366 @@
+"""Calibrated Windows pixel reader and opt-in feedback-controlled solo pilot."""
+import argparse
+import copy
+import ctypes
+from ctypes import wintypes
+from datetime import datetime
+import json
+import math
+import os
+import random
+from pathlib import Path
+import sys
+import tempfile
+import time
+import cv2
+import numpy as np
+from PIL import ImageGrab,Image
+from tetris_ai.visual_client import DetectionError,PIECE_NAMES,observe,environment,choose,read_queue,reconcile_advance
+
+
+def windows():
+    if sys.platform!='win32':raise RuntimeError('This desktop adapter currently supports Windows only')
+    user=ctypes.windll.user32
+    user.GetForegroundWindow.restype=wintypes.HWND
+    user.GetWindowTextW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
+    user.GetWindowRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
+    try:user.SetProcessDPIAware()
+    except OSError:pass
+    return user
+
+
+def title(user,hwnd):
+    text=ctypes.create_unicode_buffer(512);user.GetWindowTextW(hwnd,text,512);return text.value
+
+
+def geometry(user,hwnd):
+    rect=wintypes.RECT()
+    if not user.GetWindowRect(hwnd,ctypes.byref(rect)):raise DetectionError('Calibrated window no longer exists')
+    return [rect.left,rect.top,rect.right,rect.bottom]
+
+
+def screenshot():
+    return np.asarray(ImageGrab.grab()).copy()
+
+
+def calibration_guides(display,config,scale):
+    """Previously accepted boxes only; never alter captured pixels."""
+    guided=display.copy()
+    for name in ['board','hold',*[f'queue{i}' for i in range(5)]]:
+        if name not in config:continue
+        x,y,w,h=[round(v*scale) for v in config[name]]
+        cv2.rectangle(guided,(x,y),(x+w,y+h),(160,220,120),1)
+        label='next '+str(int(name[5:])+1) if name.startswith('queue') else name
+        cv2.putText(guided,label,(x,max(12,y-4)),cv2.FONT_HERSHEY_SIMPLEX,.4,(160,220,120),1,cv2.LINE_AA)
+    return guided
+
+
+def selection_grid(display,rect,columns,rows):
+    """Grid follows the current selection, with no marks outside its bounds."""
+    x,y,w,h=rect;overlay=display.copy()
+    if w<1 or h<1:return overlay
+    for col in range(1,columns):
+        xx=x+round(col*w/columns)
+        cv2.line(overlay,(xx,y),(xx,y+h),(220,220,220),1)
+    for row in range(1,rows):
+        yy=y+round(row*h/rows)
+        cv2.line(overlay,(x,yy),(x+w,yy),(220,220,220),1)
+    result=cv2.addWeighted(display,.65,overlay,.35,0)
+    cv2.rectangle(result,(x,y),(x+w,y+h),(100,220,255),1)
+    return result
+
+
+def select_calibration_rect(name,display):
+    window='Jstris calibration - '+name+' | drag, Enter accept, C clear, Esc cancel'
+    start=None;end=None;dragging=False
+    def mouse(event,x,y,flags,param):
+        nonlocal start,end,dragging
+        point=(max(0,min(x,display.shape[1]-1)),max(0,min(y,display.shape[0]-1)))
+        if event==cv2.EVENT_LBUTTONDOWN:start=end=point;dragging=True
+        elif event==cv2.EVENT_MOUSEMOVE and dragging:end=point
+        elif event==cv2.EVENT_LBUTTONUP and dragging:end=point;dragging=False
+    cv2.namedWindow(window,cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback(window,mouse)
+    columns,rows=(10,20) if name=='board' else (4,2)
+    try:
+        while True:
+            rect=(0,0,0,0) if start is None else (min(start[0],end[0]),min(start[1],end[1]),abs(end[0]-start[0]),abs(end[1]-start[1]))
+            cv2.imshow(window,selection_grid(display,rect,columns,rows))
+            key=cv2.waitKey(20)&0xff
+            if key==27 or cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1:return (0,0,0,0)
+            if key in (ord('c'),ord('C')):start=end=None;dragging=False
+            elif key in (10,13,32) and not dragging and min(rect[2:])>=3:return rect
+    finally:cv2.destroyAllWindows()
+
+
+def save_calibration(path,config):
+    """Replace a completed calibration atomically; preserve the old file on failure."""
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,
+                                         prefix=path.name+'.',suffix='.tmp',delete=False) as f:
+            temporary=Path(f.name)
+            json.dump(config,f,indent=2)
+            f.flush();os.fsync(f.fileno())
+        os.replace(temporary,path)
+    finally:
+        if temporary is not None:temporary.unlink(missing_ok=True)
+
+
+def calibrate(args):
+    user=windows()
+    if args.config.exists():print('Existing calibration will be replaced after all selections are accepted.',flush=True)
+    print('Focus Jstris on the PRIMARY monitor. Capturing in 5 seconds.',flush=True);time.sleep(5)
+    hwnd=user.GetForegroundWindow()
+    if 'jstris' not in title(user,hwnd).lower():raise DetectionError('Foreground window title must contain Jstris')
+    image=screenshot();scale=min(1.,1400/image.shape[1],850/image.shape[0])
+    display=cv2.resize(cv2.cvtColor(image,cv2.COLOR_RGB2BGR),None,fx=scale,fy=scale)
+    config=dict(window_title=title(user,hwnd),window_rect=geometry(user,hwnd),screen_size=list(image.shape[:2]),
+        mode='solo; solid standard colors; no ghost; five previews; empty initial board; gravity feedback',
+        keys={'a':'LEFT','d':'RIGHT','q':'Z','e':'UP','c':'C',' ':'SPACE'},tap_seconds=.045,gap_seconds=.06)
+    try:
+        for name in ['board','hold',*[f'queue{i}' for i in range(5)]]:
+            print('Select '+name+': board = EXACT 20 visible rows x 10 columns; other boxes exclude text. ENTER accepts, ESC cancels.',flush=True)
+            guided=calibration_guides(display,config,scale)
+            rect=select_calibration_rect(name,guided)
+            cv2.destroyAllWindows()
+            if min(rect[2:])<3:raise DetectionError('Calibration cancelled')
+            config[name]=[int(round(v/scale)) for v in rect]
+        config['queue']=[config.pop(f'queue{i}') for i in range(5)]
+        save_calibration(args.config,config)
+        print('Saved',args.config,'\nNext run --inspect. No keys were sent.')
+    finally:cv2.destroyAllWindows()
+
+
+class Keyboard:
+    def __init__(self,user,hwnd,config):
+        self.user=user;self.hwnd=hwnd;self.config=config
+        self.codes={'LEFT':0x25,'RIGHT':0x27,'UP':0x26,'SPACE':0x20,**{chr(x):x for x in range(65,91)}}
+        for key in ('a','d','q','e','c',' '):
+            if config['keys'][key] not in self.codes:raise ValueError('Unsupported configured key')
+        if not .01<=config['tap_seconds']<=.1 or not .02<=config['gap_seconds']<=.3:
+            raise ValueError('Key timing outside prototype bounds')
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_=[('wVk',wintypes.WORD),('wScan',wintypes.WORD),('dwFlags',wintypes.DWORD),('time',wintypes.DWORD),('dwExtraInfo',ctypes.c_size_t)]
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_=[('dx',wintypes.LONG),('dy',wintypes.LONG),('mouseData',wintypes.DWORD),('dwFlags',wintypes.DWORD),('time',wintypes.DWORD),('dwExtraInfo',ctypes.c_size_t)]
+        class UNION(ctypes.Union):_fields_=[('ki',KEYBDINPUT),('mi',MOUSEINPUT)]
+        class INPUT(ctypes.Structure):_fields_=[('type',wintypes.DWORD),('data',UNION)]
+        self.INPUT=INPUT;self.KEYBDINPUT=KEYBDINPUT
+        user.SendInput.argtypes=[wintypes.UINT,ctypes.POINTER(INPUT),ctypes.c_int]
+        user.SendInput.restype=wintypes.UINT
+
+    def guard(self):
+        if self.user.GetAsyncKeyState(0x78)&0x8000 or self.user.GetAsyncKeyState(0x1b)&0x8000:
+            raise DetectionError('Stopped by F9/Escape')
+        if self.user.GetForegroundWindow()!=self.hwnd:raise DetectionError('Focus changed; stopped')
+        if 'jstris' not in title(self.user,self.hwnd).lower():raise DetectionError('Active tab changed; stopped')
+        if geometry(self.user,self.hwnd)!=self.config['window_rect']:raise DetectionError('Window moved/resized; recalibrate')
+        if any(self.user.GetAsyncKeyState(k)&0x8000 for k in (0x10,0x11,0x12,0x5b,0x5c)):
+            raise DetectionError('Modifier key is held; stopped')
+
+    def wait(self,seconds):
+        end=time.monotonic()+seconds
+        while time.monotonic()<end:self.guard();time.sleep(.01)
+
+    def tap(self,key):
+        self.guard();code=self.codes[self.config['keys'][key]]
+        def send(up):
+            event=self.INPUT();event.type=1
+            event.data.ki=self.KEYBDINPUT(code,0,(2 if up else 0)|(1 if code in (0x25,0x26,0x27) else 0),0,0)
+            if self.user.SendInput(1,ctypes.byref(event),ctypes.sizeof(event))!=1:raise OSError('Windows rejected keyboard input')
+        try:send(False);self.wait(self.config['tap_seconds'])
+        finally:send(True)
+        self.wait(self.config['gap_seconds'])
+
+
+def stable(config,locked,expected_piece,keyboard):
+    deadline=time.monotonic()+3.;previous=None;last_error='No stable observation'
+    while time.monotonic()<deadline:
+        keyboard.guard();image=screenshot()
+        if list(image.shape[:2])!=config['screen_size']:raise DetectionError('Screen geometry changed; recalibrate')
+        try:
+            result=observe(image,config,locked,expected_piece)
+            # Falling vertically is expected; require stable board/identity/queue,
+            # not a stationary piece, and return the latest measured position.
+            signature=(result.board.tobytes(),result.piece,result.origin[0],result.hold,result.queue,result.rotation)
+            if signature==previous:return result
+            previous=signature
+        except DetectionError as error:previous=None;last_error=str(error)
+        time.sleep(.08)
+    raise DetectionError(last_error)
+
+
+def sample_timing(rng,pps,reaction_ms,jitter):
+    """Local timing RNG; placement intervals never fall below the pace ceiling."""
+    return (reaction_ms/1000.*rng.uniform(1.-jitter,1.+jitter),
+            rng.uniform(1.,1.+jitter)/pps)
+
+
+def wait_for_advance(config,previous,predicted,keyboard):
+    """Never repeat a stale command: wait for an observed queue transition."""
+    old_queue=tuple(previous.queue);signature=None;changed_at=None;announced=False
+    started=time.monotonic();last_error='Waiting for a recognizable next state'
+    while True:
+        keyboard.guard();image=screenshot()
+        if list(image.shape[:2])!=config['screen_size']:raise DetectionError('Screen geometry changed; recalibrate')
+        try:
+            queue=read_queue(image,config)
+            if queue!=old_queue:
+                if changed_at is None:changed_at=time.monotonic()
+                result=reconcile_advance(image,config,previous,predicted)
+                seen=result[0]
+                key=(seen.board.tobytes(),seen.piece,seen.origin[0],seen.hold,seen.queue,result[1],result[2])
+                if key==signature:return result
+                signature=key
+            else:signature=None;changed_at=None
+        except DetectionError as error:
+            signature=None;last_error=str(error)
+        if changed_at is not None and time.monotonic()-changed_at>3.:
+            raise DetectionError(last_error)
+        if not announced and time.monotonic()-started>3.:
+            print('Waiting for queue change; no repeated keys. F9/Escape stops.',flush=True);announced=True
+        time.sleep(.08)
+
+
+def execute_observed(config,env,sequence,predicted,model,keyboard):
+    """Refresh falling-piece pose before every tap; replan when the path drifts."""
+    working=copy.deepcopy(env);remaining=list(sequence);replans=0;executed=[]
+    fallback_rotation=working.current_rotation;fallback_last_move=working.last_move
+    for _ in range(80):
+        keyboard.guard();image=screenshot()
+        if read_queue(image,config)!=tuple(env.queue):return predicted,True,replans,executed
+        try:
+            seen=observe(image,config,np.asarray(env.board[2:]),env.current_piece,working.current_rotation)
+        except DetectionError:
+            # A rotation tap may have been missed. Use the previous orientation
+            # only if it can actually be reconstructed from the current pixels.
+            seen=observe(image,config,np.asarray(env.board[2:]),env.current_piece,fallback_rotation)
+        if seen.hold!=env.held_piece:raise DetectionError('Unexpected hold during movement')
+        if seen.origin!=tuple(working.current_pos) or seen.rotation!=working.current_rotation:
+            if seen.rotation!=working.current_rotation:working.last_move=fallback_last_move
+            working.current_pos=list(seen.origin);working.current_rotation=seen.rotation
+            _,remaining,predicted=choose(working,model,allow_hold=False);replans+=1
+            # Inference itself takes time. Re-read before sending any key.
+            continue
+        if not remaining:raise DetectionError('Movement plan ended without a lock')
+        key=remaining.pop(0)
+        if key==' ':
+            keyboard.tap(key);executed.append(key)
+            return predicted,False,replans,executed
+        movement={'a':([-1,0],0),'d':([1,0],0),'q':([0,0],-90),'e':([0,0],90)}
+        if key not in movement:raise DetectionError('Unsupported movement command')
+        fallback_rotation=working.current_rotation;fallback_last_move=working.last_move
+        if not working.move(*movement[key]):raise DetectionError('Movement is no longer reachable')
+        keyboard.tap(key);executed.append(key)
+    raise DetectionError('Gravity/input changes outpaced planning; stopped after bounded replanning')
+
+
+def run(args):
+    import torch
+    from tetris_ai.model import load_multiplayer_weights
+    if not math.isfinite(args.pps) or not 0<args.pps<=5:raise ValueError('--pps must be above0 and at most5')
+    if not math.isfinite(args.reaction_ms) or not 0<=args.reaction_ms<=5000:raise ValueError('--reaction-ms must be between0 and5000')
+    if not math.isfinite(args.timing_jitter) or not 0<=args.timing_jitter<=1:raise ValueError('--timing-jitter must be between0 and1')
+    timing_rng=random.Random(args.timing_seed)
+    user=windows();config=json.loads(args.config.read_text());torch.set_num_threads(2)
+    model=load_multiplayer_weights(args.model,'cpu')
+    out=args.output or Path('logs')/('jstris-visual-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
+    out.mkdir(parents=True,exist_ok=False)
+    print('Start a FRESH EMPTY solo game at low gravity. Focus Jstris, then press F8. F9/Escape aborts.',flush=True)
+    print('PLAYBACK ENABLED' if args.play else 'READ ONLY: no keyboard input will be sent',flush=True)
+    print(f'Pace ceiling: {args.pps:g} pieces/s; observation delay: {args.reaction_ms:g} ms +/-{args.timing_jitter:.0%}. No catch-up bursts.',flush=True)
+    while not user.GetAsyncKeyState(0x77)&0x8000:
+        if user.GetAsyncKeyState(0x78)&0x8000:return
+        time.sleep(.05)
+    hwnd=user.GetForegroundWindow();keyboard=Keyboard(user,hwnd,config)
+    locked=np.zeros((20,10),dtype=np.uint8);current=None;combo=-1;b2b=0;hold=-1;expected_queue=None
+    started=time.monotonic();last_lock=None;last_seen=None
+    try:
+        for step in range(args.max_pieces):
+            reaction_delay,placement_interval=sample_timing(timing_rng,args.pps,args.reaction_ms,args.timing_jitter)
+            if last_seen is not None and read_queue(screenshot(),config)!=last_seen.queue:
+                previous=environment(last_seen,model,combo,b2b,time.monotonic()-started)
+                last_seen,combo,b2b,_=wait_for_advance(config,previous,None,keyboard)
+                last_lock=time.monotonic()
+                locked=last_seen.board;current=last_seen.piece;hold=last_seen.hold;expected_queue=last_seen.queue
+            observation=stable(config,locked,current,keyboard)
+            if args.play:keyboard.wait(reaction_delay)
+            if observation.hold!=hold:raise DetectionError('Unexpected hold; fresh empty game required')
+            if expected_queue is not None and observation.queue[:len(expected_queue)]!=expected_queue:
+                raise DetectionError('Preview shift mismatch')
+            env=environment(observation,model,combo,b2b,time.monotonic()-started)
+            env.placement_rate=args.pps
+            action,sequence,predicted=choose(env,model)
+            record=dict(step=step,current=PIECE_NAMES[observation.piece],hold=observation.hold,queue=observation.queue,
+                origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
+                pace_ceiling_pps=args.pps,reaction_ms=args.reaction_ms,timing_jitter=args.timing_jitter,
+                timing_seed=args.timing_seed,sampled_reaction_ms=reaction_delay*1000.,minimum_lock_interval=placement_interval)
+            print(json.dumps(record),flush=True)
+            if not args.play:
+                raw=screenshot();Image.fromarray(raw).save(out/'screen.png')
+                annotated=raw.copy();x,y,w,h=config['board']
+                for row in range(21):cv2.line(annotated,(x,y+round(row*h/20)),(x+w,y+round(row*h/20)),(255,255,255),1)
+                for col in range(11):cv2.line(annotated,(x+round(col*w/10),y),(x+round(col*w/10),y+h),(255,255,255),1)
+                for box in [config['hold'],*config['queue']]:
+                    bx,by,bw,bh=box;cv2.rectangle(annotated,(bx,by),(bx+bw,by+bh),(255,255,255),1)
+                Image.fromarray(annotated).save(out/'calibration-overlay.png')
+                np.save(out/'detected_locked_board.npy',locked)
+                print('Suggested sequence only; inspect screen.png and detected.json. No keys sent.',flush=True)
+                (out/'detected.json').write_text(json.dumps(record,indent=2));return
+            if read_queue(screenshot(),config)!=observation.queue:
+                last_seen,combo,b2b,_=wait_for_advance(config,env,None,keyboard)
+                last_lock=time.monotonic()
+                locked=last_seen.board;current=last_seen.piece;hold=last_seen.hold;expected_queue=last_seen.queue
+                print('Queue changed while planning; discarded old plan.',flush=True)
+                continue
+            if action[2]:
+                # Observe the real post-hold spawn, then re-plan without another hold.
+                next_piece=observation.hold if observation.hold!=-1 else observation.queue[0]
+                next_queue=observation.queue if observation.hold!=-1 else observation.queue[1:]
+                keyboard.tap('c')
+                swapped=stable(config,locked,next_piece,keyboard)
+                if swapped.hold!=observation.piece or swapped.queue[:len(next_queue)]!=next_queue:
+                    raise DetectionError('Hold/preview did not change as expected')
+                observation=swapped;env=environment(observation,model,combo,b2b,time.monotonic()-started)
+                env.placement_rate=args.pps
+                env.hold_used=True;action,sequence,predicted=choose(env,model,allow_hold=False)
+                record.update(executed_after_hold=sequence)
+            # Base the next deadline on the actual previous lock, never a global
+            # schedule: slow inference must not be followed by catch-up bursts.
+            if last_lock is not None:
+                keyboard.wait(max(0.,last_lock+placement_interval-time.monotonic()))
+            predicted,queue_changed,replans,executed=execute_observed(config,env,sequence,predicted,model,keyboard)
+            record['gravity_replans']=replans;record['executed_keys']=executed
+            verified,combo,b2b,resynchronized=wait_for_advance(config,env,predicted,keyboard)
+            now=time.monotonic()
+            record['lock_interval_seconds']=None if last_lock is None else now-last_lock
+            last_lock=now
+            last_seen=verified
+            locked=verified.board;current=verified.piece;hold=verified.hold;expected_queue=verified.queue
+            record['resynchronized_to_actual_placement']=resynchronized
+            record['stale_sequence_cancelled']=queue_changed
+            record['verified']=True
+            with (out/'moves.jsonl').open('a') as f:f.write(json.dumps(record)+'\n')
+        print('Placement cap reached; stopped.',flush=True)
+    except (DetectionError,KeyboardInterrupt) as error:
+        print('PAUSED:',error,flush=True)
+        Image.fromarray(screenshot()).save(out/'stopped.png')
+        (out/'stopped.txt').write_text(str(error))
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--config',type=Path,default=Path('logs/jstris-calibration.json'))
+    modes=p.add_mutually_exclusive_group(required=True)
+    modes.add_argument('--calibrate',action='store_true');modes.add_argument('--inspect',action='store_true');modes.add_argument('--play',action='store_true')
+    p.add_argument('--model',type=Path,default=Path('logs/combined-pruning-pilot-20261208/training/prune25/model_step5000.pth'))
+    p.add_argument('--max-pieces',type=int,default=50);p.add_argument('--output',type=Path)
+    p.add_argument('--pps',type=float,default=1.,help='Maximum placement pace; default1. Actual play may be slower; no catch-up bursts')
+    p.add_argument('--reaction-ms',type=float,default=150.,help='Delay after observing each piece before planning; default150ms')
+    p.add_argument('--timing-jitter',type=float,default=.2,help='Bounded uniform variation: reaction +/-fraction, placement interval +0..fraction; default0.2')
+    p.add_argument('--timing-seed',type=int,help='Optional reproducible timing seed; does not change model/game random streams')
+    args=p.parse_args()
+    if args.calibrate:calibrate(args)
+    else:run(args)

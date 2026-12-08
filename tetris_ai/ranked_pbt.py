@@ -62,7 +62,7 @@ def warm_start(weights, config, opponents, seed, rate):
     """Weights-only restart: no historical replay, Adam moments or target lag implied."""
     from run_train import parser
     from .ddqn_agent import DDQNAgent
-    from .model import MultiplayerCNN
+    from .model import build_model,checkpoint_model_config
     from .multiplayer import BattleMatch
     from .frozen_opponents import FrozenOpponents
     from .learning import UpdateMetrics
@@ -73,21 +73,28 @@ def warm_start(weights, config, opponents, seed, rate):
     for key in keys:
         if key in config:
             setattr(args, key, config[key])
-    args.seed=seed; args.architecture='classic_onehot'; args.observation_version=4
+    payload=torch.load(weights,map_location='cpu',weights_only=True)
+    if payload.get('format_version') not in (4,5) or payload.get('algorithm')=='ppo':
+        raise ValueError('Warm-start requires version4/5 DQN weights')
+    args.seed=seed; args.architecture=payload.get('architecture','classic');args.observation_version=payload['format_version']
+    args.model_config=checkpoint_model_config(payload)
+    if payload['recovery_weight']!=args.recovery_weight:
+        raise ValueError('Warm-start reward/potential configuration must match source weights')
     args.self_play_every=0; args.self_play_probability=0.; args.eval_every=0
     args.save_best_checkpoint=False; args.episode_window=100
     random.seed(seed); np.random.seed(seed); torch.manual_seed(seed); torch.set_num_threads(1)
-    agent = DDQNAgent(model=MultiplayerCNN(4,'classic_onehot'), device='cpu', mem_size=args.memory,
+    agent = DDQNAgent(model=build_model(args.observation_version,args.architecture,args.model_config), device='cpu', mem_size=args.memory,
                       replay_start_size=args.warmup, discount=.99, update_target_every=1000,
                       candidate_batch_size=args.candidate_batch_size, epsilon_val=[(0,.05),(1000000,.05)])
-    agent.load_model(weights)
+    agent.model.load_state_dict(payload['state_dict'])
+    agent.target_model.load_state_dict(agent.model.state_dict())
     agent.model.recovery_weight=args.recovery_weight
     for group in agent.model.optimizer.param_groups:
         group['lr']=rate
     args.learning_rates=[rate]
     env = BattleMatch(profile=args.profile, opponent=args.opponent, seed=seed, max_pieces=args.max_pieces,
                       player_pps=args.player_pps, vary=args.vary_rules, recovery_weight=args.recovery_weight,
-                      recovery_probability=args.recovery_probability, discount=.99, observation_version=4)
+                      recovery_probability=args.recovery_probability, discount=.99, observation_version=args.observation_version)
     frozen = FrozenOpponents.from_config(dict(probability=.25,models=opponents,seed=seed+1), 'cpu')
     opponent = frozen.choose(env)
     state = dict(updates=UpdateMetrics(), rewards=UpdateMetrics(), teacher_episode=random.random()<args.teacher_probability,
