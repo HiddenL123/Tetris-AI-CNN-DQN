@@ -62,11 +62,16 @@ class intEnv(DQNEnv):
             origins[rotation] = set(zip((xs - min_x).tolist(), (ys - min_y).tolist()))
         return origins
 
-    def get_next_states(self, future_props=None) -> Dict[Tuple[Tuple[int, int], int], Tuple]:
-        """Enumerate the same ordered placements and first paths as legacy BFS."""
+    def get_next_states(self, future_props=None, *, allow_soft_drop=True) -> Dict[Tuple[Tuple[int, int], int], Tuple]:
+        """Legacy BFS by default; optional lateral/rotation then hard-drop search.
+
+        Restricted search evaluates a hard drop from every reachable pose instead
+        of filtering the first path found by the unrestricted search. It shares
+        the collision tables, kicks, depth cap and candidate feature encoder.
+        """
         if future_props is None:
             future_props = self._get_future_props()
-        placements = native_search.enumerate_placements(self)
+        placements = native_search.enumerate_placements(self) if allow_soft_drop else None
         if placements is not None:
             states = {}
             piece_id = self.current_piece
@@ -86,6 +91,8 @@ class intEnv(DQNEnv):
         garbage = self.garbage_queue[0] if self.garbage_queue else 0
         kicks = self.KICKS.get(piece_id, self.KICKS['default'])
 
+        if not allow_soft_drop and start_pos not in valid[start_rot]:
+            return states
         initial_pos = start_pos
         while (initial_pos[0], initial_pos[1] + 1) in valid[start_rot]:
             initial_pos = (initial_pos[0], initial_pos[1] + 1)
@@ -110,14 +117,19 @@ class intEnv(DQNEnv):
             pos, rot, seq, depth, last = queue.popleft()
             down_pos = (pos[0], pos[1] + 1)
             can_go_down = down_pos in valid[rot]
-            if not can_go_down and pos in valid[rot]:
-                placement_key = (pos, rot, last)
+            if (not can_go_down or not allow_soft_drop) and pos in valid[rot]:
+                landing = pos
+                if not allow_soft_drop:
+                    while (landing[0], landing[1] + 1) in valid[rot]:
+                        landing = (landing[0], landing[1] + 1)
+                landing_last = last if allow_soft_drop else (last or 'other')
+                placement_key = (landing, rot, landing_last)
                 final_seq = self._add_hard_drop(seq)
                 if placement_key not in states or len(final_seq) < len(states[placement_key][1]):
-                    board, _ = self._simulate_placement(pieces[rot], pos)
+                    board, _ = self._simulate_placement(pieces[rot], landing)
                     state = self._get_board_props(
-                        board, (*pos, rot, piece_id, garbage),
-                        last_move=last, future_props=future_props)
+                        board, (*landing, rot, piece_id, garbage),
+                        last_move=landing_last, future_props=future_props)
                     states[placement_key] = (state, final_seq)
 
             # Keep neighbor order and the historical lateral/rotation depth cap.
@@ -127,7 +139,7 @@ class intEnv(DQNEnv):
             right = (pos[0] + 1, pos[1])
             if right in valid[rot]:
                 enqueue(right, rot, seq, depth + 1, 'other', 'd')
-            if can_go_down:
+            if allow_soft_drop and can_go_down:
                 enqueue(down_pos, rot, seq, depth, last or 'other', 's')
             if piece_id != 6:
                 for new_rot, key in (((rot + 90) % 360, 'e'), ((rot - 90) % 360, 'q')):
@@ -187,10 +199,11 @@ class intEnv(DQNEnv):
 
 class AdvEnv(intEnv):
 
-    def get_next_states(self, include_hold=True):
+    def get_next_states(self, include_hold=True, *, allow_soft_drop=True):
         if self.game_over:
             return {}
-        states = {(pos, rot, False, last): value for (pos, rot, last), value in super().get_next_states().items()}
+        options = {} if allow_soft_drop else {'allow_soft_drop': False}
+        states = {(pos, rot, False, last): value for (pos, rot, last), value in super().get_next_states(**options).items()}
         if include_hold and not self.hold_used:
             held = copy.deepcopy(self)
             rng = random.getstate()
@@ -200,7 +213,7 @@ class AdvEnv(intEnv):
                 random.setstate(rng)
             if not held.game_over:
                 states.update({(pos, rot, True, last): value for (pos, rot, last), value
-                               in intEnv.get_next_states(held, future_props=self._get_future_props(True)).items()})
+                               in intEnv.get_next_states(held, future_props=self._get_future_props(True), **options).items()})
         return states
 
 
