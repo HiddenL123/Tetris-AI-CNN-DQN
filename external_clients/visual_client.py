@@ -10,6 +10,7 @@ import numpy as np
 from tetris_ai.tetris import TETROMINOS
 from tetris_ai.multiplayer import VersusBoard
 from . import jstris_palette
+from .observation_timing import profiled, timed_call
 
 PIECE_NAMES=('I','T','L','J','Z','S','O')
 # OpenCV hue units (0..179), standard guideline colors.
@@ -24,6 +25,7 @@ class RoundEnded(DetectionError):
     """A likely terminal overlay; input must remain disarmed."""
 
 
+@profiled('round_overlay')
 def check_round_end(image,config):
     if config.get('client')=='jstris' and jstris_palette.possible_round_end(crop(image,config['board'])):
         raise RoundEnded('Possible Jstris round-end overlay; session ended without verifying another lock')
@@ -47,6 +49,7 @@ def color_ids(rgb):
     return labels
 
 
+@profiled('slot_classification')
 def piece_in_box(image,rect,empty_allowed=False,client=None):
     if client == 'jstris':
         piece=jstris_palette.classify_slot(crop(image,rect),empty_allowed)
@@ -62,6 +65,7 @@ def piece_in_box(image,rect,empty_allowed=False,client=None):
     return piece
 
 
+@profiled('board_classification')
 def board_cells(image,rect,client=None,*,allow_garbage=False):
     patch=crop(image,rect);height,width=patch.shape[:2]
     if client == 'jstris':
@@ -112,6 +116,7 @@ class Observation:
         return (self.board.tobytes(),self.piece,self.origin,self.hold,self.queue,self.rotation)
 
 
+@profiled('active_pose')
 def locate_piece(cells,locked,piece,rotation=0):
     active=(cells>=0)&~locked
     if np.any(cells[active]!=piece):raise DetectionError('Unexpected active-piece colors')
@@ -139,6 +144,7 @@ def practice_garbage_enabled(config):
     return config.get('client')=='jstris' and config.get('practice_garbage') is True
 
 
+@profiled('observation_validation')
 def observe(image,config,locked,expected_piece=None,expected_rotation=0):
     cells=board_cells(image,config['board'],client=config.get('client'),allow_garbage=practice_garbage_enabled(config));occupied=cells>=0
     locked=np.asarray(locked,dtype=bool)
@@ -178,17 +184,18 @@ def environment(observation,model,combo=-1,b2b=0,clock=0.):
     return env
 
 
+@profiled('plan')
 def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initial'):
-    candidates=env.get_next_states(include_hold=allow_hold,allow_soft_drop=False)
+    candidates=timed_call('candidate_search',env.get_next_states,include_hold=allow_hold,allow_soft_drop=False)
     entries=list(candidates.items())
     if any('s' in value[1] for _,value in entries):
         raise DetectionError('Restricted search produced an unsupported movement')
     if not entries:raise DetectionError('No supported placement; soft-drop tucks are disabled in this prototype')
-    values=model.batch_predict([v[0] for _,v in entries],device)
+    values=timed_call('model_inference',model.batch_predict,[v[0] for _,v in entries],device)
     selected=int(np.argmax(values))
     action,(_,sequence)=entries[selected]
     predicted=copy.deepcopy(env)
-    predicted.play_moves(action,mode='realistic',move_seq=sequence)
+    timed_call('prediction_replay',predicted.play_moves,action,mode='realistic',move_seq=sequence)
     if audit is not None:
         from .decision_audit import decision_payload,safe_emit
         safe_emit(audit,'model_decision',lambda:decision_payload(env,model,entries,values,selected,predicted,len(candidates),audit_stage,search_mode='hard_drop_only'))
@@ -197,10 +204,12 @@ def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initia
     return action,list(sequence),predicted
 
 
+@profiled('queue_read')
 def read_queue(image,config):
     return tuple(piece_in_box(image,box,client=config.get('client')) for box in config['queue'])
 
 
+@profiled('landing_replay')
 def same_landing(env,remaining,predicted):
     """Replay from a measured lower row, including kicks and line clears."""
     if not remaining or remaining[-1]!=' ':return False
@@ -213,6 +222,7 @@ def same_landing(env,remaining,predicted):
             and trial.combo==predicted.combo and trial.back_to_back==predicted.back_to_back)
 
 
+@profiled('lock_reconciliation')
 def reconcile_advance(image,config,previous,predicted=None):
     """Accept the actual legal lock after a queue advance, not only our chosen lock.
 
@@ -251,6 +261,7 @@ def reconcile_advance(image,config,previous,predicted=None):
     return observation,outcomes[0][0],outcomes[0][1],True
 
 
+@profiled('garbage_reconciliation')
 def reconcile_practice_advance(image,config,previous,predicted,queue,current):
     """Practice-only lock verification with visible gray rows; no packet guesses.
 
