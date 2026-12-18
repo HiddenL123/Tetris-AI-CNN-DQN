@@ -73,7 +73,7 @@ class Panel:
         self.controls.append(browse)
         ttk.Label(body, text='Preview reads calibrated screen regions even without game focus.\n'
                   'For playback: fresh empty solo board, five previews, ghost off.\n'
-                  'Arm, focus the game, press F8. F9 or Esc stops input.').grid(
+                  'Arm once, then focus the calibrated solo game. F9 or Esc stops input.').grid(
                       row=6, column=0, columnspan=3, sticky='w', pady=12)
         actions = ttk.Frame(body)
         actions.grid(row=7, column=0, columnspan=3, sticky='ew')
@@ -147,9 +147,12 @@ class Panel:
             return '?' if i is None else ('-' if i == -1 else PIECE_NAMES[i])
         unknown = frame.unknown_count
         note = f'{unknown} uncertain cells; retrying' if unknown else 'Raw cells readable'
+        if unknown:
+            r, c = next((r, c) for r in range(20) for c in range(10) if frame.cells[r, c] == -2)
+            note += f' (first: row {r+1}, col {c+1})'
         if frame.hold is None or any(i is None for i in frame.queue):
             note += '\nHold/preview uncertain; retrying'
-        self.info.set(f'Live read-only preview\nHold {name(frame.hold)}  Next {" ".join(name(i) for i in frame.queue)}\n{note}\nActive pose not assumed')
+        self.info.set(f'Raw desktop preview (unverified)\nHold {name(frame.hold)}  Next {" ".join(name(i) for i in frame.queue)}\n{note}\nActive pose not assumed')
 
     def preview_tick(self):
         """At most one short capture worker. Never share Tk objects with it."""
@@ -211,13 +214,15 @@ class Panel:
             return
         self.preview_generation += 1  # discard any in-flight preview when mode changes
         self.mode = mode
-        self.activity.set({'play': 'Armed; waiting for F8', 'inspect': 'Inspecting; waiting for F8', 'calibrate': 'Calibrating'}[mode])
+        self.activity.set({'play': 'Armed; waiting for calibrated solo game', 'inspect': 'Inspecting; waiting for calibrated game', 'calibrate': 'Calibrating'}[mode])
         self.stop.clear()
         args.stop = self.stop
         args.report = lambda seen: self.events.put(('board', seen))
+        args.start_on_focus = True  # GUI confirmation is the one-time authorization
+        args.activity = lambda message: self.events.put(('activity', message))
         self.set_busy(True)
         self.status.set(dict(play='Armed', inspect='Read only', calibrate='Calibrating')[mode])
-        self.info.set('Keep game focused; waiting for F8' if mode != 'calibrate' else 'Calibration in progress')
+        self.info.set('Waiting for calibrated game focus' if mode != 'calibrate' else 'Calibration in progress')
         Thread(target=self.worker, args=(args,)).start()
 
     def worker(self, args):
@@ -236,7 +241,7 @@ class Panel:
                 self.mode = None
                 self.set_busy(False)
                 self.status.set('Disarmed')
-                self.activity.set('Idle / input disarmed')
+                self.activity.set('Disarmed / last activity: ' + self.last_activity)
                 self.change_client()
                 if self.closing:
                     self.root.destroy()
@@ -254,16 +259,16 @@ class Panel:
                     if not self.busy:
                         self.status.set('Live / Disarmed')
                     self.draw_preview(frame)
+            elif kind == 'activity':
+                self.last_activity = data
+                self.activity.set(data)
             elif kind == 'board':
                 self.draw(data)
-                if self.mode == 'play':
-                    self.activity.set('Verified observation / processing placement')
-                elif self.mode == 'inspect':
-                    self.activity.set('Verified read-only observation')
             else:
                 line = data.strip()
                 if line.startswith(('PAUSED:', 'Stopped:', 'Waiting for queue change', 'Lock ', 'Queue changed', 'Placement cap reached')):
-                    self.activity.set(line[:220])
+                    self.last_activity = line[:220]
+                    self.activity.set(self.last_activity)
                 self.log.configure(state='normal')
                 self.log.insert('end', data)
                 self.log.see('end')
