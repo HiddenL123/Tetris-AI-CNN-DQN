@@ -11,13 +11,14 @@ import numpy as np
 from PIL import Image
 
 from .screenshot_privacy import MASK_GRAY, mask_screenshot
+from .client_paths import ROOT
 
 FPS = 10
 MAX_VIDEO_BYTES = 512 * 1024 * 1024
 
 
 class DebugSession:
-    def __init__(self, config, client, settings=None, root=Path('logs'), capture=None):
+    def __init__(self, config, client, settings=None, root=ROOT, capture=None):
         self.config = config
         self.client = client
         self.started = time.monotonic()
