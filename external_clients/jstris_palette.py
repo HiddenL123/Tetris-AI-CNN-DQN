@@ -13,9 +13,8 @@ def pixel_ids(rgb):
     pixels = np.asarray(rgb, dtype=np.int16)
     distances = np.max(np.abs(pixels[..., None, :] - PALETTE), axis=-1)
     labels = distances.argmin(axis=-1).astype(np.int8)
-    labels[distances.min(axis=-1) > 12] = UNKNOWN
-    labels[pixels.max(axis=-1) <= 8] = EMPTY
-    return labels
+    labels = np.where(distances.min(axis=-1) > 12, UNKNOWN, labels)
+    return np.where(pixels.max(axis=-1) <= 8, EMPTY, labels).astype(np.int8)
 
 
 def classify_board(patch):
