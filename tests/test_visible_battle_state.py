@@ -48,6 +48,13 @@ class VisibleBattleStateTests(unittest.TestCase):
         self.assertIn('back_to_back',env.missing_visible_fields)
         np.testing.assert_array_equal(env._observation_context()[2:9],np.zeros(7))
 
+    def test_reset_clears_observation_derived_pending(self):
+        env = self.build(pending_total=4)
+        env.reset()
+        self.assertIsNone(env.visible_pending_total)
+        self.assertIn('pending_total',env.missing_visible_fields)
+        self.assertEqual(float(env._observation_context()[2]),0.)
+
     def test_candidate_features_keep_hidden_timing_masked(self):
         env = self.build(pending_total=4)
         candidates = env.get_next_states()
