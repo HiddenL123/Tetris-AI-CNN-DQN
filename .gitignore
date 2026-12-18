@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 logs/*
+/benchmarks/
 best_models/*
 !best_models/README.md
 .build-tools/
@@ -10,3 +11,5 @@ tetris_ai/native/*.dylib
 tetris_ai/native/*.lib
 tetris_ai/native/*.pdb
 tetris_ai/native/*.exp
+/datasets/
+datasets/
