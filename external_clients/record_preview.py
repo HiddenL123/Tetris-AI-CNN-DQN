@@ -121,14 +121,15 @@ def record(config, output, seconds=20., fps=20., countdown=5):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=Path('logs/jstris-calibration.json'))
+    from .client_paths import calibration_path, recordings_path
+    parser.add_argument('--config', type=Path, default=calibration_path('jstris'))
     parser.add_argument('--output', type=Path)
     parser.add_argument('--seconds', type=float, default=20.)
     parser.add_argument('--fps', type=float, default=20.)
     parser.add_argument('--countdown', type=int, default=5)
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding='utf-8'))
-    output = args.output or Path('logs/jstris-recordings')/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    output = args.output or recordings_path(config.get('client','jstris'))/datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     record(config, output, args.seconds, args.fps, args.countdown)
 
 
