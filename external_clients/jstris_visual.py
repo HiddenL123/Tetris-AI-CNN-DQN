@@ -82,7 +82,7 @@ def diagnostic_screenshot(config,user,hwnd):
 def calibration_guides(display,config,scale):
     """Previously accepted boxes only; never alter captured pixels."""
     guided=display.copy()
-    for name in ['board','hold',*[f'queue{i}' for i in range(5)]]:
+    for name in ['board','hold',*[f'queue{i}' for i in range(5)],'garbage_meter','opponent_board']:
         if name not in config:continue
         x,y,w,h=[round(v*scale) for v in config[name]]
         cv2.rectangle(guided,(x,y),(x+w,y+h),(160,220,120),1)
@@ -106,27 +106,31 @@ def selection_grid(display,rect,columns,rows):
     return result
 
 
-def select_calibration_rect(name,display,stop=None):
-    window='Solo calibration - '+name+' | drag, Enter accept, C clear, Esc cancel'
+def select_calibration_rect(name,display,stop=None,default=None,optional=False):
+    window='Calibration - '+name+' | drag / Enter keep / C clear / Esc cancel'
     start=None;end=None;dragging=False
+    cleared=False
     def mouse(event,x,y,flags,param):
-        nonlocal start,end,dragging
+        nonlocal start,end,dragging,cleared
         point=(max(0,min(x,display.shape[1]-1)),max(0,min(y,display.shape[0]-1)))
-        if event==cv2.EVENT_LBUTTONDOWN:start=end=point;dragging=True
+        if event==cv2.EVENT_LBUTTONDOWN:start=end=point;dragging=True;cleared=False
         elif event==cv2.EVENT_MOUSEMOVE and dragging:end=point
         elif event==cv2.EVENT_LBUTTONUP and dragging:end=point;dragging=False
     cv2.namedWindow(window,cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(window,mouse)
-    columns,rows=(10,20) if name=='board' else (4,2)
+    columns,rows=(10,20) if name in ('board','opponent_board') else ((1,20) if name=='garbage_meter' else (4,2))
     try:
         while True:
             check_stop(stop)
-            rect=(0,0,0,0) if start is None else (min(start[0],end[0]),min(start[1],end[1]),abs(end[0]-start[0]),abs(end[1]-start[1]))
+            rect=(default if default is not None and not cleared else (0,0,0,0)) if start is None else (min(start[0],end[0]),min(start[1],end[1]),abs(end[0]-start[0]),abs(end[1]-start[1]))
             cv2.imshow(window,selection_grid(display,rect,columns,rows))
             key=cv2.waitKey(20)&0xff
-            if key==27 or cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1:return (0,0,0,0)
-            if key in (ord('c'),ord('C')):start=end=None;dragging=False
-            elif key in (10,13,32) and not dragging and min(rect[2:])>=3:return rect
+            if key==27 or cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1:return None
+            if key in (ord('c'),ord('C')):start=end=None;dragging=False;cleared=True
+            elif key in (10,13,32) and not dragging:
+                if start is None and default is not None and not cleared:return 'keep'
+                if min(rect[2:])>=3:return rect
+                if optional and start is None:return ()
     finally:cv2.destroyAllWindows()
 
 
@@ -146,8 +150,11 @@ def save_calibration(path,config):
 
 
 def calibrate(args):
-    user=windows()
-    if args.config.exists():print('Existing calibration will be replaced after all selections are accepted.',flush=True)
+    from external_clients.calibration_regions import REQUIRED,OPTIONAL,reusable_regions,valid_rect,meter_samples
+    user=windows();previous={}
+    if args.config.exists():
+        previous=json.loads(args.config.read_text())
+        print('Enter keeps existing valid selections; drag to replace. C then Enter removes an optional region.',flush=True)
     print(f'Focus {CLIENTS[args.client]} on the primary monitor. Capturing in 5 seconds.',flush=True)
     for _ in range(50):
         check_stop(args.stop)
@@ -159,14 +166,28 @@ def calibrate(args):
     config=dict(client=args.client,window_title=title(user,hwnd),window_rect=geometry(user,hwnd),screen_size=list(image.shape[:2]),
         mode='solo; solid standard colors; no ghost; five previews; empty initial board; gravity feedback',
         keys={'a':'LEFT','d':'RIGHT','q':'Z','e':'UP','c':'C',' ':'SPACE'},tap_seconds=.045,gap_seconds=.06)
+    reusable=reusable_regions(previous,config)
+    for key in ('keys','tap_seconds','gap_seconds'):
+        if previous.get('client')==args.client and key in previous:config[key]=previous[key]
+    if previous and not reusable:print('Geometry changed; redraw selections rather than reusing stale coordinates.',flush=True)
     try:
-        for name in ['board','hold',*[f'queue{i}' for i in range(5)]]:
-            print('Select '+name+': board = EXACT 20 visible rows x 10 columns; other boxes exclude text. ENTER accepts, ESC cancels.',flush=True)
+        for name in (*REQUIRED,*OPTIONAL):
+            default=reusable.get(name)
+            print('Select '+name+'; Enter keeps existing or skips optional, Esc cancels.',flush=True)
+            if name=='garbage_meter':print('Select the full EMPTY vertical meter only; its current appearance is used as the reference. Skip if not empty.',flush=True)
+            if name=='opponent_board':print('Optional read-only opponent board; exclude name and surrounding UI.',flush=True)
             guided=calibration_guides(display,config,scale)
-            rect=select_calibration_rect(name,guided,args.stop)
+            scaled=tuple(round(v*scale) for v in default) if default is not None else None
+            rect=select_calibration_rect(name,guided,args.stop,default=scaled,optional=name in OPTIONAL)
             cv2.destroyAllWindows()
-            if min(rect[2:])<3:raise DetectionError('Calibration cancelled')
-            config[name]=[int(round(v/scale)) for v in rect]
+            if rect is None:raise DetectionError('Calibration cancelled')
+            if rect=='keep':config[name]=default
+            elif rect:config[name]=[int(round(v/scale)) for v in rect]
+            if name in config and not valid_rect(config[name],config['screen_size']):raise DetectionError('Invalid calibration rectangle')
+            if name=='garbage_meter' and name in config:
+                if rect=='keep' and previous.get('garbage_meter_reference') is not None:
+                    config['garbage_meter_reference']=previous['garbage_meter_reference']
+                else:config['garbage_meter_reference']=meter_samples(image,config[name]).tolist()
         config['queue']=[config.pop(f'queue{i}') for i in range(5)]
         save_calibration(args.config,config)
         print('Saved',args.config,'\nNext run --inspect. No keys were sent.')
