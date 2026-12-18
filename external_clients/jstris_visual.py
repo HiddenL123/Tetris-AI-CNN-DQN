@@ -317,7 +317,7 @@ def movement_frame(config,env,rotation,fallback,keyboard):
             keyboard.wait(.025)
 
 
-def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,drop_after=0.,metrics=None):
+def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,drop_after=0.,metrics=None,audit=None):
     """Refresh falling-piece pose before every tap; replan when the path drifts."""
     working=copy.deepcopy(env);remaining=list(sequence);replans=0;executed=[]
     fallback_rotation=working.current_rotation;fallback_last_move=working.last_move
@@ -352,7 +352,7 @@ def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,dr
             if not vertical or not same_landing(working,remaining,predicted):
                 attempts+=1
                 metrics['model_replans']+=1
-                _,remaining,predicted=choose(working,model,allow_hold=False)
+                _,remaining,predicted=choose(working,model,allow_hold=False,audit=audit,audit_stage='movement_replan')
                 # Inference takes time. Re-read before sending any key.
                 continue
         if not remaining:raise DetectionError('Movement plan ended without a lock')
@@ -422,7 +422,8 @@ def wait_for_session_window(user,config,client,stop,activity=None,timeout=30.):
 def run(args):
     from external_clients.model_readiness import session_model
     activity=getattr(args,'activity',None) or (lambda message:None)
-    trace=getattr(args,'debug_event',None) or (lambda *a,**kw:None)
+    debug_event=getattr(args,'debug_event',None)
+    trace=debug_event or (lambda *a,**kw:None)
     if not math.isfinite(args.pps) or not 0<args.pps<=5:raise ValueError('--pps must be above0 and at most5')
     if not math.isfinite(args.reaction_ms) or not 0<=args.reaction_ms<=5000:raise ValueError('--reaction-ms must be between0 and5000')
     if not math.isfinite(args.timing_jitter) or not 0<=args.timing_jitter<=1:raise ValueError('--timing-jitter must be between0 and1')
@@ -472,7 +473,9 @@ def run(args):
             env=environment(observation,model,combo,b2b,time.monotonic()-started)
             env.placement_rate=args.pps
             activity('Planning placement')
-            action,sequence,predicted=choose(env,model)
+            audit=(lambda kind,**data:debug_event(kind,step=step,**data)) if debug_event is not None else None
+            action,sequence,predicted=choose(env,model,audit=audit)
+            initial_predicted=predicted if audit is not None else None
             record=dict(step=step,current=PIECE_NAMES[observation.piece],hold=observation.hold,queue=observation.queue,
                 origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
                 pace_ceiling_pps=args.pps,reaction_ms=args.reaction_ms,timing_jitter=args.timing_jitter,
@@ -512,7 +515,7 @@ def run(args):
                     raise DetectionError('Hold/preview did not change as expected')
                 observation=swapped;env=environment(observation,model,combo,b2b,time.monotonic()-started)
                 env.placement_rate=args.pps
-                env.hold_used=True;action,sequence,predicted=choose(env,model,allow_hold=False)
+                env.hold_used=True;action,sequence,predicted=choose(env,model,allow_hold=False,audit=audit,audit_stage='post_hold')
                 record.update(executed_after_hold=sequence)
                 trace('post_hold_plan', step=step, sequence=sequence)
             # Base the next deadline on the actual previous lock, never a global
@@ -520,7 +523,7 @@ def run(args):
             drop_after=0. if last_lock is None else last_lock+placement_interval
             activity('Executing verified placement')
             predicted,queue_changed,replans,executed=execute_observed(
-                config,env,sequence,predicted,model,keyboard,args.report,drop_after,record)
+                config,env,sequence,predicted,model,keyboard,args.report,drop_after,record,audit=audit)
             record['gravity_replans']=replans;record['executed_keys']=executed
             activity('Verifying placement and queue advance')
             verified,combo,b2b,resynchronized=wait_for_advance(config,env,predicted,keyboard)
@@ -533,6 +536,16 @@ def run(args):
             record['stale_sequence_cancelled']=queue_changed
             record['verified']=True
             trace('verified_placement', **record)
+            if audit is not None:
+                from external_clients.decision_audit import compare_boards,safe_emit
+                safe_emit(audit,'placement_comparison',lambda:dict(
+                    original=compare_boards(initial_predicted.board[2:],verified.board),
+                    final=compare_boards(predicted.board[2:],verified.board),
+                    actual_combo=int(combo),actual_back_to_back=int(b2b),
+                    original_combo=int(initial_predicted.combo),original_back_to_back=int(initial_predicted.back_to_back),
+                    final_combo=int(predicted.combo),final_back_to_back=int(predicted.back_to_back),
+                    observed_hold=int(verified.hold),observed_queue=list(verified.queue),
+                    recovered=bool(resynchronized)))
             if args.report:args.report(verified)
             print(f"Lock {step+1} verified | fell {record['fall_rows']} rows | "
                   f"model replans {record['model_replans']} | recovered {resynchronized}",flush=True)
