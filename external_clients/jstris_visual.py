@@ -248,7 +248,9 @@ def stable(config,locked,expected_piece,keyboard,timeout=3.,activity=None):
     while time.monotonic()<deadline:
         keyboard.guard();image=screenshot()
         if list(image.shape[:2])!=config['screen_size']:raise DetectionError('Screen geometry changed; recalibrate')
-        check_round_end(image,config)
+        # An old result screen can remain while waiting for the fresh game.
+        # Only treat a terminal overlay as session-ending after play begins.
+        if expected_piece is not None:check_round_end(image,config)
         try:
             result=observe(image,config,locked,expected_piece)
             # Falling vertically is expected; require stable board/identity/queue,
