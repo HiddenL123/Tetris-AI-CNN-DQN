@@ -93,19 +93,21 @@ class intEnv(DQNEnv):
 
         if not allow_soft_drop and start_pos not in valid[start_rot]:
             return states
+        initial_last = 'rotate' if not allow_soft_drop and self.last_move == 'rotate' else 'other'
         initial_pos = start_pos
         while (initial_pos[0], initial_pos[1] + 1) in valid[start_rot]:
             initial_pos = (initial_pos[0], initial_pos[1] + 1)
         board, _ = self._simulate_placement(pieces[start_rot], initial_pos)
         initial_state = self._get_board_props(
             board, (*initial_pos, start_rot, piece_id, garbage),
-            last_move='other', future_props=future_props)
-        states[(initial_pos, start_rot, 'other')] = (initial_state, [' '])
+            last_move=initial_last, future_props=future_props)
+        states[(initial_pos, start_rot, initial_last)] = (initial_state, [' '])
 
         # The original search visits the first queued valid-depth path. Dedup
         # at enqueue preserves that order while avoiding duplicate path copies.
-        queue = deque([(start_pos, start_rot, [], 0, '')])
-        visited = {(start_pos, start_rot, '')}
+        start_last = '' if allow_soft_drop else initial_last
+        queue = deque([(start_pos, start_rot, [], 0, start_last)])
+        visited = {(start_pos, start_rot, start_last)}
 
         def enqueue(pos, rot, seq, depth, last, key):
             state_key = (pos, rot, last)
