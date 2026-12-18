@@ -39,6 +39,15 @@ class VisiblePolicyBoard(VersusBoard):
     vector, whose architecture has no missingness indicator. A visible
     pending total is not converted into fabricated timed packets.
     """
+    def reset(self):
+        # Tetris.__init__ calls reset(), which encodes the initial board
+        # through the overridden context and projected-feature methods.
+        # Initialize subclass fields before that dynamic dispatch, and
+        # never retain stale observation-derived garbage across resets.
+        self.visible_pending_total = None
+        self.missing_visible_fields = frozenset(OPTIONAL)
+        return super().reset()
+
     def _observation_context(self):
         context = super()._observation_context().copy()
         context[2] = self.visible_pending_total/22 if self.visible_pending_total is not None else 0.
