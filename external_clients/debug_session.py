@@ -12,6 +12,7 @@ from PIL import Image
 
 from .screenshot_privacy import MASK_GRAY, mask_screenshot
 from .client_paths import ROOT
+from .observation_timing import timing_session,timed_call
 
 FPS = 10
 MAX_VIDEO_BYTES = 512 * 1024 * 1024
@@ -54,6 +55,10 @@ class DebugSession:
         self.thread.start()
 
     def _record(self):
+        with timing_session(self.event,stream='debug_video'):
+            self._record_impl()
+
+    def _record_impl(self):
         writer = None
         try:
             h,w = self.config['screen_size']
@@ -95,16 +100,16 @@ class DebugSession:
                 try:
                     # Re-mask even injected captures, so this writer has no raw
                     # image fallback and can be tested without Windows.
-                    frame[:h,:w] = mask_screenshot(capture(),self.config)
+                    frame[:h,:w] = timed_call('redact_frame',mask_screenshot,timed_call('video_capture',capture),self.config)
                 except Exception:
                     status = 'withheld'
                 index = self.frame_count
                 if writer is not None:
-                    writer.write(cv2.cvtColor(frame,cv2.COLOR_RGB2BGR))
+                    timed_call('video_encode',writer.write,cv2.cvtColor(frame,cv2.COLOR_RGB2BGR))
                     size = video.stat().st_size if video.exists() else 0
                 else:
                     path = self.folder/'frames'/f'{index:06d}.png'
-                    Image.fromarray(frame).save(path,compress_level=1)
+                    timed_call('png_encode',Image.fromarray(frame).save,path,compress_level=1)
                     png_bytes += path.stat().st_size
                     size = png_bytes
                 self.frame_count += 1
