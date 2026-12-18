@@ -14,7 +14,7 @@ import shutil
 import sys
 
 from rl.experiments.run_opponent_pilot import ROOT, run_stage, write_json
-from tools.verify_context_spatial import SOURCES
+from tools.diagnostics.verify_context_spatial import SOURCES
 
 INTEGRATION = ROOT/'logs/context-spatial-v2-integration-20261205'
 POOL = ROOT/'logs/dqn-ranked-pbt-20261205/training_opponents.json'

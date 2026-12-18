@@ -9,7 +9,7 @@ This is a mechanistic diagnostic, not a long-training strength comparison.
 if __package__ in (None, ""):
     import sys as _sys
     from pathlib import Path as _Path
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import os
 os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
 import argparse

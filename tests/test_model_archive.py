@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
-from tools import model_archive as archive
+from tools.models import model_archive as archive
 
 
 class ModelArchiveTests(unittest.TestCase):

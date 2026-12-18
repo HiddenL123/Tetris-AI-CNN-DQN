@@ -4,7 +4,7 @@
 if __package__ in (None, ""):
     import sys as _sys
     from pathlib import Path as _Path
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
 import gc
 import json
@@ -13,7 +13,7 @@ import statistics
 import time
 import numpy as np
 import torch
-from tools.verify_context_spatial import SOURCES,tensors
+from tools.diagnostics.verify_context_spatial import SOURCES,tensors
 from rl.experiments.run_opponent_pilot import write_json
 from tetris_ai.model import build_model,load_multiplayer_weights
 from tetris_ai.multiplayer import BattleMatch

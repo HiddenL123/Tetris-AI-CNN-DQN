@@ -1,13 +1,13 @@
 """Bounded synthetic replay benchmark; no saved weights or replay are loaded.
 
-Run from the repository root: python -m tools.benchmark_training --device cuda
+Run from the repository root: python -m tools.benchmarks.benchmark_training --device cuda
 """
 
 # Support direct file execution as well as python -m from the repository root.
 if __package__ in (None, ""):
     import sys as _sys
     from pathlib import Path as _Path
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
 import json
 import statistics

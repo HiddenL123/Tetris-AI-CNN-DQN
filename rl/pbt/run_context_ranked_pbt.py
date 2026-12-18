@@ -226,7 +226,7 @@ def supervise(args):
             write_json(out/'summary.json',dict(confirmation=summary,top_three=champions))
         if any(digest(path)!=value for path,value in source_hashes.items()):raise RuntimeError('Protected source checkpoint changed')
         if not args.smoke:
-            from tools.model_archive import add
+            from tools.models.model_archive import add
             for rank,entry in enumerate(champions,1):
                 add(out.name+f'_rank{rank}',entry['weight'],entry['checkpoint'],
                     f'Ranked PBT candidate selected at{rounds[-1]}; snapshot step{entry["step"]}; '

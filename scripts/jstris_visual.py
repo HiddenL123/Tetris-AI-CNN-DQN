@@ -1,4 +1,4 @@
-"""Compatibility entry point; implementation: tools.jstris_visual."""
+"""Compatibility entry point; implementation: external_clients.jstris_visual."""
 
 # Support direct file execution as well as python -m from the repository root.
 if __package__ in (None, ""):
@@ -10,6 +10,6 @@ import runpy as _runpy
 import sys as _sys
 
 if __name__ == "__main__":
-    _runpy.run_module("tools.jstris_visual", run_name="__main__", alter_sys=True)
+    _runpy.run_module("external_clients.jstris_visual", run_name="__main__", alter_sys=True)
 else:
-    _sys.modules[__name__] = _importlib.import_module("tools.jstris_visual")
+    _sys.modules[__name__] = _importlib.import_module("external_clients.jstris_visual")

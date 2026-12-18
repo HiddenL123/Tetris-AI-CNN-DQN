@@ -1,4 +1,4 @@
-"""Compatibility entry point; implementation: tools.analyze_ppo_lr_sweep."""
+"""Compatibility entry point; implementation: tools.diagnostics.analyze_ppo_lr_sweep."""
 
 # Support direct file execution as well as python -m from the repository root.
 if __package__ in (None, ""):
@@ -10,6 +10,6 @@ import runpy as _runpy
 import sys as _sys
 
 if __name__ == "__main__":
-    _runpy.run_module("tools.analyze_ppo_lr_sweep", run_name="__main__", alter_sys=True)
+    _runpy.run_module("tools.diagnostics.analyze_ppo_lr_sweep", run_name="__main__", alter_sys=True)
 else:
-    _sys.modules[__name__] = _importlib.import_module("tools.analyze_ppo_lr_sweep")
+    _sys.modules[__name__] = _importlib.import_module("tools.diagnostics.analyze_ppo_lr_sweep")

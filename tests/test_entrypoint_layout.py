@@ -14,7 +14,7 @@ class EntrypointLayoutTests(unittest.TestCase):
             'run_curriculum_v5': 'curriculum.legacy.run_curriculum_v5',
             'run_curriculum_v6': 'curriculum.run_curriculum_v6',
             'scripts.run_opponent_pilot': 'rl.experiments.run_opponent_pilot',
-            'scripts.model_archive': 'tools.model_archive',
+            'scripts.model_archive': 'tools.models.model_archive',
             'tetris_external_curriculum.run_external_curriculum': 'curriculum.external.run_external_curriculum',
         }
         for old, new in pairs.items():
@@ -38,7 +38,7 @@ class EntrypointLayoutTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         for name in ['rl.experiments.run_opponent_pilot',
                      'rl.pbt.run_linear_q_pbt', 'evaluation.run_shortlist_validation',
-                     'tools.model_archive']:
+                     'tools.models.model_archive']:
             with self.subTest(module=name):
                 self.assertEqual(importlib.import_module(name).ROOT, root)
 

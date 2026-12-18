@@ -4,7 +4,7 @@
 if __package__ in (None, ""):
     import sys as _sys
     from pathlib import Path as _Path
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
 import hashlib
 import json
@@ -22,7 +22,7 @@ def migrate(source,destination,config=None,seed=42):
         torch.manual_seed(seed)
         model=ChampionResidualV2.from_checkpoint(source,**(config or {}))
     revision=subprocess.run(['git','rev-parse','HEAD'],capture_output=True,text=True,check=True).stdout.strip()
-    files=['tetris_ai/context_spatial.py','tetris_ai/model.py','tools/migrate_context_spatial.py']
+    files=['tetris_ai/context_spatial.py','tetris_ai/model.py','tools/models/migrate_context_spatial.py']
     code={p:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in files}
     metadata=dict(source=str(source),source_sha256=before,seed=seed,git_revision=revision,code_sha256=code,
                   initialization='frozen original classic_onehot + zero-output correction',

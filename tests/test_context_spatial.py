@@ -15,7 +15,7 @@ from tetris_ai.tetris import TETROMINOS
 from tetris_ai.ddqn_agent import DDQNAgent
 from tetris_ai.dqn_pbt import branch_checkpoint
 from tetris_ai.frozen_opponents import FrozenOpponents
-from tools.migrate_context_spatial import migrate
+from tools.models.migrate_context_spatial import migrate
 
 SMALL=dict(width=16,compression=4,heads=2,encoding='onehot',cross_attention=False)
 

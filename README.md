@@ -60,7 +60,7 @@ Use the same DQN weights for both sides and add `--beam-depth 3` to watch the le
 
 Each model has per-game clear counts on screen and in the final terminal summary: singles, doubles, triples, Tetrises, full T-spin singles/doubles/triples, and separate mini clears. Categories are exclusive and use the engine's attack/spin classification. Candidate search and animation previews never increment the live counts. The reusable `ClearCounts` helper is ready for later training integration; training charts are unchanged.
 
-Open the Windows [Jstris and TETR.IO solo panel](docs/jstris_visual.md) with `python -m tools.jstris_visual --gui`. It supports separate calibrations, read-only gravity tracking and bounded, explicitly armed playback. Both clients need live verification.
+Open the Windows [Jstris and TETR.IO solo panel](docs/jstris_visual.md) with `python -m external_clients.jstris_visual --gui`. It supports separate calibrations, read-only gravity tracking and bounded, explicitly armed playback. Both clients need live verification.
 
 The opt-in [combined champion pruning pilot](docs/experiments/combined_pruning.md) preserves both trained branches, compares physically smaller copies, and uses a matched unpruned recovery control.
 
@@ -306,7 +306,7 @@ Check `status.json` for progress. Exploitation copies model and Adam state only 
 To audit KL early stopping on one shared rollout from a trusted full checkpoint:
 
 ```powershell
-python -m tools.diagnose_ppo_kl --checkpoint logs/ppo-classic-20261203-continue200k/checkpoint_latest.pt --output logs/ppo-kl-new --device cuda
+python -m tools.diagnostics.diagnose_ppo_kl --checkpoint logs/ppo-classic-20261203-continue200k/checkpoint_latest.pt --output logs/ppo-kl-new --device cuda
 ```
 
 This compares the unchanged minibatch gate with exact full-action, full-rollout KL checks when that gate triggers. Both arms restore the same model, Adam state and minibatch order. It evaluates baseline and both updated policies on the same 18 heuristic matches (seeds 86000–86001, three rules and three opponents, cap 300). Results include each rule/opponent combination. This is a single-update diagnostic, not evidence of long-run strength; production training retains its original gate. Use `--seed` to select a different evaluation seed range.
@@ -314,7 +314,7 @@ This compares the unchanged minibatch gate with exact full-action, full-rollout 
 Evaluation win rate is wins/(wins+losses), excluding caps and draws. With no decided games it is JSON null and omitted from TensorBoard. `win_rate_decided` explicitly names this convention; `win_fraction_all` preserves wins/all-games as a separate diagnostic. Historical TensorBoard `win_rate` events used wins/all-games. Checkpoint-selection scores and PBT count-based gates remain unchanged for compatibility. To derive comparable historical graphs without rewriting records:
 
 ```powershell
-python -m tools.backfill_decided_win_rate --run logs/dqn-pbt-20261204 --output logs/dqn-pbt-20261204/decided_win_rates --watch
+python -m tools.maintenance.backfill_decided_win_rate --run logs/dqn-pbt-20261204 --output logs/dqn-pbt-20261204/decided_win_rates --watch
 ```
 
 The DQN PBT pilot inherits V4 validation every25000 steps and also validates at every10000-step segment endpoint; therefore125k is an additional scheduled validation, not an extra training segment or PBT replacement round.

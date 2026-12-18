@@ -9,7 +9,7 @@ and damaged boards; this is a throughput workload, not a playing-strength test.
 if __package__ in (None, ""):
     import sys as _sys
     from pathlib import Path as _Path
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
 import cProfile
 import hashlib
@@ -48,7 +48,7 @@ def main():
     native_search.set_backend(args.search_backend)
     if args.legacy_search:
         from tetris_ai.env import intEnv
-        oracle = Path(__file__).resolve().parents[1] / 'tests' / 'reference_search.py'
+        oracle = Path(__file__).resolve().parents[2] / 'tests' / 'reference_search.py'
         intEnv.get_next_states = runpy.run_path(str(oracle))['reference_search']
     random.seed(42)
     np.random.seed(42)
@@ -57,7 +57,7 @@ def main():
     agent = DDQNAgent(model=MultiplayerCNN(args.observation_version), device=args.device,
                       mem_size=256, replay_start_size=32, discount=.99)
     if args.transfer != 'original':
-        from tools.benchmark_tensor_transfers import transfer
+        from tools.benchmarks.benchmark_tensor_transfers import transfer
         agent.tensors = lambda states: transfer(agent, states, args.transfer)
     env = BattleMatch(seed=42, profile='mixed', opponent='mixed', vary=True,
                       recovery_weight=1., recovery_probability=.3,

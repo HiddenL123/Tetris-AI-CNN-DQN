@@ -78,7 +78,7 @@ class PPOTests(unittest.TestCase):
             self.assertTrue(torch.equal(direct['torch_rng'],resumed['torch_rng']))
 
     def test_diagnostic_kl_is_full_distribution_average(self):
-        from tools.diagnose_ppo_kl import rollout_kl
+        from tools.diagnostics.diagnose_ppo_kl import rollout_kl
         class Fixed:
             def policy_value(self,states,device):
                 return torch.distributions.Categorical(probs=torch.tensor(states)),torch.tensor(0.)

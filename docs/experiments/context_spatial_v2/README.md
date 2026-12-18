@@ -25,7 +25,7 @@ The residual initially produces exactly the champion's Q values. Freezing the ch
 
 `tetris_ai/model.py` provides a factory and strict configuration metadata. `rl/run_train.py` saves/reconstructs architecture configuration, handles weights-only initialization separately from full resume, and reconstructs dynamic opponents. `tetris_ai/ddqn_agent.py` binds the optimizer to trainable parameters after device placement and guards the `[B,1]` loss/importance-weight shapes. `tetris_ai/frozen_opponents.py`, `dqn_pbt.py` and `ranked_pbt.py` support the new configurations; copying between different architectures/configurations is rejected. Existing PBT supervisor defaults still select their original models: they do not automatically run a V2 population.
 
-`tools/migrate_context_spatial.py` creates protected weights-only migrations with source/code hashes. `tools/verify_context_spatial.py` checks real champions, candidates and smokes. `tools/benchmark_context_spatial.py` benchmarks matched real replay. `tests/test_context_spatial.py` adds eight regression tests. This document, three JSON presets, README and AGENTS describe the opt-in workflow.
+`tools/models/migrate_context_spatial.py` creates protected weights-only migrations with source/code hashes. `tools/diagnostics/verify_context_spatial.py` checks real champions, candidates and smokes. `tools/benchmarks/benchmark_context_spatial.py` benchmarks matched real replay. `tests/test_context_spatial.py` adds eight regression tests. This document, three JSON presets, README and AGENTS describe the opt-in workflow.
 
 Legacy architectures and weights retain their loading path. The v4/v5 raw layouts, 20 visible rows, rewards, candidate generation, one-step Double DQN, rules and PPO are unchanged. These legacy champion observations include opponent summaries; this experiment is **not opponent blind**. Auxiliary heads are available for forward inspection, but no auxiliary losses or labels were added.
 
@@ -61,7 +61,7 @@ End-to-end 12-placement smoke throughput ranged from 8.49–17.48 placements/s f
 Run from the project root. Migration refuses to overwrite its destination:
 
 ```powershell
-python -m tools.migrate_context_spatial logs/dqn-ranked-pbt-20261205/slot4/round_10000/model_step10000.pth logs/context-spatial-new/primary_residual.pth --model-config docs/experiments/context_spatial_v2/onehot.json --seed 42
+python -m tools.models.migrate_context_spatial logs/dqn-ranked-pbt-20261205/slot4/round_10000/model_step10000.pth logs/context-spatial-new/primary_residual.pth --model-config docs/experiments/context_spatial_v2/onehot.json --seed 42
 ```
 
 Already verified migrations are available under `logs/context-spatial-v2-integration-20261205/primary_10k/` and `secondary_5k/`, each containing `residual_onehot.pth`, `residual_mask.pth`, and `residual_mask_cross.pth`. They are **untrained corrections**, not improved champions.

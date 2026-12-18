@@ -4,7 +4,7 @@
 if __package__ in (None, ""):
     import sys as _sys
     from pathlib import Path as _Path
-    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
 import os
 import shutil
@@ -18,7 +18,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', help='Path to zig, clang++ or g++')
     args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     local = root / '.build-tools' / 'ziglang' / ('zig.exe' if os.name == 'nt' else 'zig')
     compiler = args.compiler or (str(local) if local.is_file() else None)
     compiler = compiler or shutil.which('clang++') or shutil.which('g++')
