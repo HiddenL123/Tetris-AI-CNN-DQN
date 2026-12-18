@@ -20,6 +20,15 @@ class DetectionError(ValueError):
     pass
 
 
+class RoundEnded(DetectionError):
+    """A likely terminal overlay; input must remain disarmed."""
+
+
+def check_round_end(image,config):
+    if config.get('client')=='jstris' and jstris_palette.possible_round_end(crop(image,config['board'])):
+        raise RoundEnded('Possible Jstris round-end overlay; session ended without verifying another lock')
+
+
 def crop(image,rect):
     x,y,w,h=map(int,rect)
     if min(x,y)<0 or min(w,h)<2 or x+w>image.shape[1] or y+h>image.shape[0]:
