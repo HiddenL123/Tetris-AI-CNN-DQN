@@ -43,6 +43,8 @@ class Panel:
         self.preview_generation = 0
         self.fields = {}
         self.controls = []
+        self.prepared_model = None
+        self.session_buttons = []
         root.title('Solo practice / Live visual pilot')
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.columnconfigure(0, weight=1)
@@ -50,7 +52,7 @@ class Panel:
         body = ttk.Frame(root, padding=20)
         body.grid(sticky='nsew')
         body.columnconfigure(1, weight=1)
-        body.rowconfigure(9, weight=1)
+        body.rowconfigure(10, weight=1)
         ttk.Label(body, text='Solo practice', font=('Segoe UI', 18, 'bold')).grid(row=0, column=0, columnspan=2, sticky='w')
         self.status = tk.StringVar(value='Disarmed')
         ttk.Label(body, textvariable=self.status, foreground='#12665d', font=('Segoe UI', 11, 'bold')).grid(row=0, column=2, sticky='e')
@@ -74,28 +76,38 @@ class Panel:
         browse = ttk.Button(body, text='Browse...', command=self.browse)
         browse.grid(row=2, column=2, padx=(8, 0))
         self.controls.append(browse)
+        self.model_status = tk.StringVar(value='Model not loaded')
+        load_row = ttk.Frame(body)
+        load_row.grid(row=6, column=0, columnspan=3, sticky='ew', pady=4)
+        self.load_button = ttk.Button(load_row, text='Load model', command=self.load_model)
+        self.load_button.pack(side='left', padx=(0,8))
+        self.controls.append(self.load_button)
+        ttk.Label(load_row, textvariable=self.model_status).pack(side='left')
+        self.fields['model'].trace_add('write', self.model_changed)
         ttk.Label(body, text='Preview reads calibrated screen regions even without game focus.\n'
-                  'For playback: fresh empty solo board, five previews, ghost off.\n'
+                  'For playback: load model first, then arm a fresh empty solo game.\n'
                   'Arm once, then focus the calibrated solo game. F9 or Esc stops input.').grid(
-                      row=6, column=0, columnspan=3, sticky='w', pady=12)
+                      row=7, column=0, columnspan=3, sticky='w', pady=12)
         actions = ttk.Frame(body)
-        actions.grid(row=7, column=0, columnspan=3, sticky='ew')
+        actions.grid(row=8, column=0, columnspan=3, sticky='ew')
         for mode, label in [('calibrate', 'Calibrate'), ('inspect', 'Detailed inspect'), ('play', 'Arm playback')]:
             button = ttk.Button(actions, text=label, command=lambda m=mode: self.start(m))
             button.pack(side='left', padx=(0, 8))
             self.controls.append(button)
+            if mode != 'calibrate':
+                self.session_buttons.append(button)
         self.cancel = ttk.Button(actions, text='Stop', command=self.stop.set, state='disabled')
         self.cancel.pack(side='right')
         self.debug_mode = tk.BooleanVar(value=False)
         debug = ttk.Checkbutton(actions, text='Debug mode', variable=self.debug_mode)
         debug.pack(side='left', padx=(0, 8))
         self.controls.append(debug)
-        ttk.Label(body, text='Session log', font=('Segoe UI', 10, 'bold')).grid(row=8, column=0, sticky='w', pady=(16, 4))
+        ttk.Label(body, text='Session log', font=('Segoe UI', 10, 'bold')).grid(row=9, column=0, sticky='w', pady=(16, 4))
         self.log = tk.Text(body, width=62, height=10, wrap='word', state='disabled',
                            bg='#142135', fg='#dce8f5', relief='flat', padx=10, pady=8)
-        self.log.grid(row=9, column=0, columnspan=3, sticky='nsew')
+        self.log.grid(row=10, column=0, columnspan=3, sticky='nsew')
         side = ttk.Frame(body, padding=(22, 0, 0, 0))
-        side.grid(row=0, column=3, rowspan=10, sticky='n')
+        side.grid(row=0, column=3, rowspan=11, sticky='n')
         ttk.Label(side, text='Detected board', font=('Segoe UI', 11, 'bold')).pack(anchor='w', pady=(4, 10))
         self.canvas = tk.Canvas(side, width=180, height=360, bg='#101a2b', highlightthickness=0)
         self.canvas.pack()
@@ -105,6 +117,7 @@ class Panel:
         ttk.Label(side, text='Session activity', font=('Segoe UI', 10, 'bold')).pack(anchor='w')
         ttk.Label(side, textvariable=self.activity, wraplength=255).pack(anchor='w', pady=(4, 10))
         self.draw(None)
+        self.refresh_model_controls()
         root.after(50, self.poll)
         root.after(100, self.preview_tick)
 
@@ -195,12 +208,50 @@ class Panel:
             # A bad frame must not end observation. No keyboard calls occur here.
             self.events.put(('preview', (generation, None, str(error))))
 
+    def model_changed(self, *_):
+        self.prepared_model = None
+        self.refresh_model_controls()
+
+    def refresh_model_controls(self):
+        ready = self.prepared_model is not None and self.prepared_model.matches(self.fields['model'].get())
+        if self.mode == 'load':
+            self.model_status.set('Loading model (disarmed)')
+        elif ready:
+            self.model_status.set(f"Model ready ({self.prepared_model.timings['total_seconds']:.2f}s)")
+        else:
+            self.model_status.set('Model not loaded / reload required')
+        for button in self.session_buttons:
+            button.configure(state='normal' if ready and not self.busy else 'disabled')
+
+    def load_model(self):
+        if self.busy:
+            return
+        path = Path(self.fields['model'].get())
+        if not path.is_file():
+            messagebox.showerror('Check settings', 'Select an existing model file.')
+            return
+        self.prepared_model = None
+        self.mode = 'load'
+        self.set_busy(True)
+        self.status.set('Loading / Disarmed')
+        self.activity.set('Loading model; do not start the game yet')
+        Thread(target=self.load_worker, args=(path,)).start()
+
+    def load_worker(self, path):
+        try:
+            from .model_readiness import prepare_model
+            prepared = prepare_model(path, lambda msg:self.events.put(('activity',msg)))
+            self.events.put(('model_loaded', (prepared, None)))
+        except Exception as error:
+            self.events.put(('model_loaded', (None, str(error))))
+
     def set_busy(self, busy):
         self.busy = busy
         self.client.configure(state='disabled' if busy else 'readonly')
         for widget in self.controls:
             widget.configure(state='disabled' if busy else 'normal')
-        self.cancel.configure(state='normal' if busy else 'disabled')
+        self.cancel.configure(state='normal' if busy and self.mode != 'load' else 'disabled')
+        self.refresh_model_controls()
 
     def start(self, mode):
         if self.busy:
@@ -219,6 +270,11 @@ class Panel:
                     raise ValueError('Calibrate this game first.')
                 if not args.model.is_file():
                     raise ValueError('Select an existing model file.')
+                if self.prepared_model is None or not self.prepared_model.matches(args.model):
+                    self.refresh_model_controls()
+                    raise ValueError('Load the selected model while disarmed first.')
+                args.prepared_model = self.prepared_model
+                args.require_prepared_model = True
                 for key, kind in [('pps', float), ('reaction_ms', float), ('max_pieces', int)]:
                     setattr(args, key, kind(self.fields[key].get()))
             except ValueError as error:
@@ -254,6 +310,7 @@ class Panel:
                     debug = DebugSession(config, args.client, settings={
                         'model': args.model.name, 'pps': args.pps,
                         'reaction_ms': args.reaction_ms, 'max_pieces': args.max_pieces,
+                        'model_preparation_seconds': args.prepared_model.timings,
                     })
                     report, activity = args.report, args.activity
                     def report_debug(seen):
@@ -289,7 +346,21 @@ class Panel:
     def poll(self):
         while not self.events.empty():
             kind, data = self.events.get()
-            if kind == 'done':
+            if kind == 'model_loaded':
+                prepared, error = data
+                self.prepared_model = prepared
+                self.mode = None
+                self.set_busy(False)
+                self.status.set('Disarmed')
+                self.activity.set('Model ready; arm before starting a fresh solo game' if prepared else 'Model load failed')
+                if self.closing:
+                    self.root.destroy()
+                    return
+                if error:
+                    messagebox.showerror('Model load failed', error)
+                elif prepared:
+                    self.events.put(('text', 'Model preparation (seconds): '+json.dumps(prepared.timings)+'\n'))
+            elif kind == 'done':
                 self.mode = None
                 self.set_busy(False)
                 self.status.set('Disarmed')
