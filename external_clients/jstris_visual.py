@@ -399,20 +399,22 @@ def wait_for_session_window(user,config,client,stop,activity=None,timeout=30.):
 
 
 def run(args):
-    import torch
-    from tetris_ai.model import load_multiplayer_weights
+    from external_clients.model_readiness import session_model
+    activity=getattr(args,'activity',None) or (lambda message:None)
+    trace=getattr(args,'debug_event',None) or (lambda *a,**kw:None)
     if not math.isfinite(args.pps) or not 0<args.pps<=5:raise ValueError('--pps must be above0 and at most5')
     if not math.isfinite(args.reaction_ms) or not 0<=args.reaction_ms<=5000:raise ValueError('--reaction-ms must be between0 and5000')
     if not math.isfinite(args.timing_jitter) or not 0<=args.timing_jitter<=1:raise ValueError('--timing-jitter must be between0 and1')
     timing_rng=random.Random(args.timing_seed)
-    user=windows();config=json.loads(args.config.read_text());torch.set_num_threads(2)
+    user=windows();config=json.loads(args.config.read_text())
     if config.get('client','jstris')!=args.client:raise DetectionError('Wrong calibration profile for selected game')
     if not 1<=args.max_pieces:raise ValueError('Piece limit must be positive')
-    model=load_multiplayer_weights(args.model,'cpu').eval()
+    prepared=session_model(args,activity)
+    model=prepared.model
+    trace('model_ready', reused=getattr(args,'prepared_model',None) is not None, preparation_seconds=prepared.timings)
     out=args.output or Path('logs')/(args.client+'-visual-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
     out.mkdir(parents=True,exist_ok=False)
     print('Session folder',out,flush=True)
-    activity=getattr(args,'activity',None) or (lambda message:None)
     start_on_focus=getattr(args,'start_on_focus',False)
     print(f'Start a fresh empty solo game. Focus {CLIENTS[args.client]}'+('. GUI session starts on focus.' if start_on_focus else ', then press F8.')+' F9/Escape aborts.',flush=True)
     print('PLAYBACK ENABLED' if args.play else 'READ ONLY: no keyboard input will be sent',flush=True)
@@ -432,7 +434,6 @@ def run(args):
             time.sleep(.05)
         hwnd=user.GetForegroundWindow()
     keyboard=Keyboard(user,hwnd,config,args.stop)
-    trace=getattr(args,'debug_event',None) or (lambda *a,**kw:None)
     keyboard.debug_event=trace
     locked=np.zeros((20,10),dtype=np.uint8);current=None;combo=-1;b2b=0;hold=-1;expected_queue=None
     started=time.monotonic();last_lock=None;last_seen=None
