@@ -1,4 +1,5 @@
 """Measured Jstris palette for passive observations and verified solo diagnostics."""
+from functools import lru_cache
 import numpy as np
 
 SOLID = np.array([[15,155,215],[175,41,138],[227,91,2],[33,65,198],
@@ -9,8 +10,8 @@ PALETTE = np.concatenate([SOLID, GHOST, GARBAGE_RGB[None,:]])
 EMPTY, UNKNOWN, GARBAGE = -1, -2, 14
 
 
-def pixel_ids(rgb):
-    """Return -2 unknown, -1 black background, 0..6 solid, 7..13 ghost, 14 garbage."""
+def _reference_pixel_ids(rgb):
+    """Original distance calculation; preserve behavior for non-uint8 input."""
     pixels = np.asarray(rgb, dtype=np.int16)
     distances = np.max(np.abs(pixels[..., None, :] - PALETTE), axis=-1)
     labels = distances.argmin(axis=-1).astype(np.int8)
@@ -18,22 +19,58 @@ def pixel_ids(rgb):
     return np.where(pixels.max(axis=-1) <= 8, EMPTY, labels).astype(np.int8)
 
 
+@lru_cache(maxsize=1)
+def _rgb_lookup():
+    """Exact uint8 classification table, including tie order and black override."""
+    table = np.full((256, 256, 256), UNKNOWN, dtype=np.int8)
+    best = np.full(table.shape, 13, dtype=np.uint8)
+    for label, reference in enumerate(PALETTE):
+        ranges = [np.arange(max(0, int(v)-12), min(255, int(v)+12)+1,
+                            dtype=np.int16) for v in reference]
+        region = tuple(slice(int(a[0]), int(a[-1])+1) for a in ranges)
+        dr, dg, db = [np.abs(a-v) for a,v in zip(ranges, reference)]
+        distance = np.maximum(np.maximum(dr[:,None,None], dg[None,:,None]), db[None,None,:])
+        previous = best[region]
+        improved = distance < previous
+        table[region][improved] = label
+        previous[improved] = distance[improved]
+    table[:9,:9,:9] = EMPTY
+    table.flags.writeable = False
+    return table
+
+
+def pixel_ids(rgb):
+    """Return -2 unknown, -1 black, 0..6 solid, 7..13 ghost, 14 garbage."""
+    pixels = np.asarray(rgb)
+    if pixels.dtype != np.uint8:
+        return _reference_pixel_ids(pixels)
+    if pixels.ndim < 1 or pixels.shape[-1] != 3:
+        raise ValueError('Expected RGB triples')
+    return _rgb_lookup()[pixels[...,0], pixels[...,1], pixels[...,2]]
+
+
+@lru_cache(maxsize=16)
+def _sample_layout(h, w):
+    def axis(size, n):
+        spans = [np.arange(int((i+.3)*size/n), int((i+.7)*size/n),
+                           dtype=np.intp) for i in range(n)]
+        return np.concatenate(spans), np.repeat(np.arange(n,dtype=np.intp),
+                                                [len(s) for s in spans])
+    ys, rows = axis(h,20)
+    xs, cols = axis(w,10)
+    return ys, xs, 10*rows[:,None]+cols
+
+
 def classify_board(patch):
-    """Vote within central 40% of each cell; mixed cells remain unknown."""
-    h, w = patch.shape[:2]
-    cells = np.full((20, 10), UNKNOWN, dtype=np.int8)
-    for r in range(20):
-        for c in range(10):
-            sample = patch[int((r+.3)*h/20):int((r+.7)*h/20),
-                           int((c+.3)*w/10):int((c+.7)*w/10)]
-            if not sample.size:
-                continue
-            labels = pixel_ids(sample)
-            votes = np.bincount(labels.ravel()+2, minlength=17)
-            best = int(votes.argmax())
-            if votes[best] >= .8*labels.size:
-                cells[r,c] = best-2
-    return cells
+    """Identical central 40% sampling and 80% voting, using compiled NumPy."""
+    h,w = patch.shape[:2]
+    ys,xs,ids = _sample_layout(h,w)
+    labels = pixel_ids(patch[np.ix_(ys,xs)])
+    votes = np.bincount((17*ids+labels+2).ravel(),minlength=3400).reshape(200,17)
+    sizes = votes.sum(axis=1)
+    best = votes.argmax(axis=1)
+    return np.where((sizes>0)&(votes.max(axis=1)>=.8*sizes),
+                    best-2,UNKNOWN).astype(np.int8).reshape(20,10)
 
 
 def classify_slot(patch, empty_allowed=False):
