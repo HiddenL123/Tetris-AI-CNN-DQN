@@ -12,6 +12,7 @@ from tetris_ai.tetris import TETROMINOS
 from .visual_client import PIECE_NAMES
 from .jstris_visual import CLIENTS, windows
 from .live_preview import capture_preview
+from .client_paths import calibration_path
 
 COLORS = ['#41d9ec', '#bc83ff', '#ffac55', '#629afa', '#ff6972', '#66d491', '#f8d460']
 
@@ -123,7 +124,7 @@ class Panel:
 
     def change_client(self, event=None):
         self.key = list(CLIENTS)[self.client.current()]
-        self.path = self.defaults.config if self.key == self.defaults.client else Path(f'logs/{self.key}-calibration.json')
+        self.path = self.defaults.config if self.key == self.defaults.client else calibration_path(self.key)
         self.profile.set(f'{self.path.name}   /   ' + ('Saved' if self.path.is_file() else 'Needs calibration'))
         if event:
             self.preview_generation += 1
