@@ -19,6 +19,7 @@ def mask_screenshot(image, config):
         raise ValueError('Expected five calibrated preview regions')
     h, w = image.shape[:2]
     regions = [config['board'], config['hold'], *config['queue']]
+    regions.extend(config[k] for k in ('garbage_meter','opponent_board') if k in config)
     boxes = []
     for rect in regions:
         if len(rect) != 4 or any(type(v) is not int for v in rect):
