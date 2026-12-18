@@ -62,6 +62,23 @@ def screenshot():
     return np.asarray(ImageGrab.grab()).copy()
 
 
+def diagnostic_screenshot(config,user,hwnd):
+    """Return a redacted frame only when the calibrated window is in focus."""
+    from external_clients.screenshot_privacy import mask_screenshot
+
+    def validate():
+        if user.GetForegroundWindow()!=hwnd:
+            raise DetectionError('Screenshot withheld: game lost focus')
+        check_client(title(user,hwnd),config.get('client','jstris'))
+        if geometry(user,hwnd)!=config['window_rect']:
+            raise DetectionError('Screenshot withheld: window moved/resized')
+
+    validate()
+    raw=screenshot()
+    validate()
+    return mask_screenshot(raw,config)
+
+
 def calibration_guides(display,config,scale):
     """Previously accepted boxes only; never alter captured pixels."""
     guided=display.copy()
@@ -434,13 +451,14 @@ def run(args):
             print(json.dumps(record),flush=True)
             if not args.play:
                 keyboard.guard()
-                raw=screenshot();Image.fromarray(raw).save(out/'screen.png')
+                raw=diagnostic_screenshot(config,user,hwnd);Image.fromarray(raw).save(out/'screen.png')
                 annotated=raw.copy();x,y,w,h=config['board']
                 for row in range(21):cv2.line(annotated,(x,y+round(row*h/20)),(x+w,y+round(row*h/20)),(255,255,255),1)
                 for col in range(11):cv2.line(annotated,(x+round(col*w/10),y),(x+round(col*w/10),y+h),(255,255,255),1)
                 for box in [config['hold'],*config['queue']]:
                     bx,by,bw,bh=box;cv2.rectangle(annotated,(bx,by),(bx+bw,by+bh),(255,255,255),1)
-                Image.fromarray(annotated).save(out/'calibration-overlay.png')
+                from external_clients.screenshot_privacy import mask_screenshot
+                Image.fromarray(mask_screenshot(annotated,config)).save(out/'calibration-overlay.png')
                 np.save(out/'detected_locked_board.npy',locked)
                 if args.track_seconds:
                     record['observed_fall']=track_fall(config,env,keyboard,args.report,args.track_seconds)
@@ -491,8 +509,11 @@ def run(args):
     except (DetectionError,KeyboardInterrupt) as error:
         activity('Input stopped: '+str(error))
         print('PAUSED:',error,flush=True)
-        Image.fromarray(screenshot()).save(out/'stopped.png')
         (out/'stopped.txt').write_text(str(error))
+        try:
+            Image.fromarray(diagnostic_screenshot(config,user,hwnd)).save(out/'stopped.png')
+        except Exception as capture_error:
+            print('Diagnostic screenshot withheld:',capture_error,flush=True)
 
 
 def parser():
