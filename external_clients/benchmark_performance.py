@@ -17,10 +17,24 @@ def capture_benchmark(config, samples):
     from .capture_backend import BACKENDS, capture_scope, grab_rgb, region_bounds
     from .screenshot_privacy import mask_screenshot
     windows()
-    reference=mask_screenshot(grab_rgb(),config)
-    selected=mask_screenshot(np.ones(reference.shape,dtype=np.uint8),config)[...,0]==1
     bounds=region_bounds(config)
+    regions=dict(board=config['board'],hold=config['hold'],
+                 **{f'queue_{i}':rect for i,rect in enumerate(config['queue'])})
+    regions.update({k:config[k] for k in ('garbage_meter','opponent_board') if k in config})
+    selected=mask_screenshot(np.ones((*config['screen_size'],3),dtype=np.uint8),config)[...,0]==1
     results={}
+    def reference():
+        with capture_scope('pillow',config):
+            return mask_screenshot(grab_rgb(),config)
+    def compare(frame,before,after,mask):
+        stable=np.all(before[mask]==after[mask],axis=1)
+        equal=np.all(frame[mask]==before[mask],axis=1)
+        delta=np.abs(frame[mask].astype(np.int16)-before[mask].astype(np.int16))
+        return dict(reference_stable_fraction=float(stable.mean()),
+                    exact_fraction=float(equal.mean()),
+                    stable_exact_fraction=float(equal[stable].mean()) if stable.any() else None,
+                    stable_mean_abs_channel_error=float(delta[stable].mean()) if stable.any() else None,
+                    stable_within_5_fraction=float((delta[stable].max(axis=1)<=5).mean()) if stable.any() else None)
     for backend in BACKENDS:
         try:
             with capture_scope(backend,config):
@@ -32,14 +46,25 @@ def capture_benchmark(config, samples):
                     times.append((perf_counter()-start)*1000)
                     if frame.shape!=(*config['screen_size'],3):
                         raise ValueError('Unexpected capture size')
-                last=mask_screenshot(frame,config)
-                results[backend]=dict(**latency_stats(times),
-                    same_selected_pixels_fraction=float(np.mean(np.all(last[selected]==reference[selected],axis=1))))
+                # Separate correctness trials from timing; bracket each capture
+                # with fresh Pillow references to identify changing pixels.
+                comparisons=[]
+                for _ in range(3):
+                    before=reference()
+                    frame=mask_screenshot(grab_rgb(),config)
+                    after=reference()
+                    per_region={}
+                    for name,(x,y,w,h) in regions.items():
+                        sl=np.s_[y:y+h,x:x+w]
+                        per_region[name]=compare(frame[sl],before[sl],after[sl],np.ones((h,w),dtype=bool))
+                    comparisons.append(dict(selected=compare(frame,before,after,selected),
+                                            regions=per_region))
+                results[backend]=dict(**latency_stats(times),comparison_trials=comparisons)
         except Exception as error:
             results[backend]={'error':str(error)}
     return dict(screen_pixels=int(np.prod(config['screen_size'])),
                 region_pixels=bounds['width']*bounds['height'],
-                note='Keep a static scene for pixel comparisons; sequential captures can differ. Equality uses selected regions only. No images saved.',
+                note='Keep the calibrated scene static. Three correctness trials bracket each backend capture with Pillow references. Stable pixels agree in both references, but transient changes remain possible. Timing excludes comparisons. No images saved.',
                 backends=results)
 
 
