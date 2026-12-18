@@ -52,6 +52,29 @@ def compare_boards(predicted,observed):
                              for r,c in changed])
 
 
+def compare_after_garbage(predicted, observed, holes):
+    """Explain differences caused by verified inserted rows without changing play.
+
+    Never discard hidden occupancy to make an otherwise wrong move match.
+    Raw board comparisons are still retained by the caller.
+    """
+    expected=np.asarray(predicted)
+    actual=np.asarray(observed)
+    if expected.shape!=(20,10) or actual.shape!=(20,10):
+        raise ValueError('Expected two 20x10 visible boards')
+    holes=tuple(holes)
+    n=len(holes)
+    if n>20 or any(not isinstance(h,(int,np.integer)) or not 0<=h<10 for h in holes):
+        raise ValueError('Invalid garbage holes')
+    if n and np.any(expected[:n]):
+        return dict(equal=False,comparable=False,reason='Predicted stack would lose visible occupied cells')
+    if n:
+        rows=np.ones((n,10),dtype=expected.dtype)
+        rows[np.arange(n),list(holes)]=0
+        expected=np.vstack((expected[n:],rows))
+    return dict(comparable=True,**compare_boards(expected,actual))
+
+
 def safe_emit(audit,kind,payload):
     """Debug failures must not alter the existing control decision."""
     if audit is not None:
