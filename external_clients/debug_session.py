@@ -19,7 +19,7 @@ MAX_VIDEO_BYTES = 512 * 1024 * 1024
 
 
 class DebugSession:
-    def __init__(self, config, client, settings=None, root=ROOT, capture=None):
+    def __init__(self, config, client, settings=None, root=ROOT, capture=None, record_video=True, capture_backend='pillow'):
         self.config = config
         self.client = client
         self.started = time.monotonic()
@@ -33,7 +33,9 @@ class DebugSession:
         self.video_format = None
         self.thread = None
         self.capture = capture
-        self.event('armed', settings=settings or {}, fps=FPS, video_limit_bytes=MAX_VIDEO_BYTES)
+        self.record_video=bool(record_video)
+        self.capture_backend=capture_backend
+        self.event('armed', settings=settings or {}, fps=FPS, video_limit_bytes=MAX_VIDEO_BYTES, record_video=self.record_video, capture_backend=capture_backend)
 
     def event(self, kind, **data):
         """Logging failures never change the existing input/session decisions."""
@@ -51,12 +53,24 @@ class DebugSession:
                    queue=list(map(int,seen.queue)), board=seen.board.tolist())
 
     def start(self):
+        if not self.record_video:
+            self.video_format='events only'
+            return
         self.thread = Thread(target=self._record, name='debug-video', daemon=True)
         self.thread.start()
 
     def _record(self):
         with timing_session(self.event,stream='debug_video'):
-            self._record_impl()
+            try:
+                from .capture_backend import capture_scope
+                if self.capture is None and self.capture_backend!='pillow':
+                    from .jstris_visual import windows
+                    windows()
+                with capture_scope(self.capture_backend if self.capture is None else 'pillow',self.config):
+                    self._record_impl()
+            except Exception as error:
+                self.error='Video capture initialization failed: '+str(error)
+                self.event('video_error',message=self.error)
 
     def _record_impl(self):
         writer = None
