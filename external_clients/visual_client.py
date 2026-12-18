@@ -130,7 +130,11 @@ def observe(image,config,locked,expected_piece=None,expected_rotation=0):
     active=occupied & ~locked
     colors=np.unique(cells[active])
     if expected_piece is None:
-        if len(colors)!=1:raise DetectionError('Cannot identify initial active piece; make its spawn cells visible')
+        if not np.any(locked) and (np.count_nonzero(active)>4 or len(colors)>1):
+            raise DetectionError('Initial board is not consistent with a fresh empty game; visible occupied cells exceed one tetromino or have mixed colors. Restart a fresh solo game after the model is ready.')
+        if not len(colors):
+            raise DetectionError('No visible active piece yet; wait for the first piece to enter the board')
+        if len(colors)!=1:raise DetectionError('Initial active piece has mixed colors; observation is uncertain')
         piece=int(colors[0])
     else:
         piece=int(expected_piece)
