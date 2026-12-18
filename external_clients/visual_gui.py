@@ -150,6 +150,8 @@ class Panel:
         if unknown:
             r, c = next((r, c) for r in range(20) for c in range(10) if frame.cells[r, c] == -2)
             note += f' (first: row {r+1}, col {c+1})'
+            if frame.first_unknown_rgb is not None:
+                note += f'\nMedian RGB {frame.first_unknown_rgb}'
         if frame.hold is None or any(i is None for i in frame.queue):
             note += '\nHold/preview uncertain; retrying'
         self.info.set(f'Raw desktop preview (unverified)\nHold {name(frame.hold)}  Next {" ".join(name(i) for i in frame.queue)}\n{note}\nActive pose not assumed')
