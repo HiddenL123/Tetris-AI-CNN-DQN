@@ -61,7 +61,8 @@ def geometry(user,hwnd):
 
 @profiled('desktop_capture')
 def screenshot():
-    return np.asarray(ImageGrab.grab()).copy()
+    from external_clients.capture_backend import grab_rgb
+    return grab_rgb()
 
 
 @profiled('masked_capture')
@@ -460,7 +461,7 @@ def run(args):
     print('PLAYBACK ENABLED' if args.play else 'READ ONLY: no keyboard input will be sent',flush=True)
     if config['practice_garbage']:
         print('Verified garbage insertion enabled for permitted local built-in-bot practice only. Public rooms are not supported.',flush=True)
-    trace('practice_options',practice_garbage=config['practice_garbage'],search_mode='hard_drop_only')
+    trace('practice_options',practice_garbage=config['practice_garbage'],search_mode='hard_drop_only',capture_backend=getattr(args,'capture_backend','pillow'))
     print(f'Pace ceiling: {args.pps:g} pieces/s; observation delay: {args.reaction_ms:g} ms +/-{args.timing_jitter:.0%}. No catch-up bursts.',flush=True)
     if start_on_focus:
         activity('Waiting for calibrated solo game focus')
@@ -596,6 +597,9 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.set_defaults(stop=None,report=None)
     p.add_argument('--client',choices=CLIENTS,default='jstris')
+    p.add_argument('--capture-backend',choices=('pillow','mss','mss-region'),default='pillow',help='Optional synchronous capture backend; calibration remains Pillow')
+    p.add_argument('--debug-events-only',action='store_true',help='When GUI Debug mode is enabled, record events/timings without video')
+    p.add_argument('--pause-passive-preview',action='store_true',help='Suspend independent raw preview during armed/inspect sessions; keep verified board display')
     p.add_argument('--practice-garbage',action='store_true',help='Accept verified visible garbage after locks in permitted local Jstris built-in-bot practice only; not for public rooms')
     p.add_argument('--track-seconds',type=int,choices=range(0,11),default=0,
                    help='Observe the first fall during inspection (GUI defaults to 3 seconds)')
@@ -621,8 +625,16 @@ def dispatch(args):
         return launch(args,dispatch)
     if args.calibrate:calibrate(args)
     else:
+        from external_clients.capture_backend import capture_scope
+        backend=getattr(args,'capture_backend','pillow')
         with timing_session(getattr(args,'debug_event',None)):
-            run(args)
+            if backend=='pillow':
+                run(args)
+            else:
+                windows()  # preserve primary-screen DPI convention before capture initialization
+                config=json.loads(args.config.read_text(encoding='utf-8'))
+                with capture_scope(backend,config):
+                    run(args)
 
 
 if __name__=='__main__':
