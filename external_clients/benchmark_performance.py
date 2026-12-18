@@ -18,6 +18,7 @@ def capture_benchmark(config, samples):
     from .screenshot_privacy import mask_screenshot
     windows()
     reference=mask_screenshot(grab_rgb(),config)
+    selected=mask_screenshot(np.ones(reference.shape,dtype=np.uint8),config)[...,0]==1
     bounds=region_bounds(config)
     results={}
     for backend in BACKENDS:
@@ -33,12 +34,12 @@ def capture_benchmark(config, samples):
                         raise ValueError('Unexpected capture size')
                 last=mask_screenshot(frame,config)
                 results[backend]=dict(**latency_stats(times),
-                    same_masked_pixels_fraction=float(np.mean(np.all(last==reference,axis=2))))
+                    same_selected_pixels_fraction=float(np.mean(np.all(last[selected]==reference[selected],axis=1))))
         except Exception as error:
             results[backend]={'error':str(error)}
     return dict(screen_pixels=int(np.prod(config['screen_size'])),
                 region_pixels=bounds['width']*bounds['height'],
-                note='Keep a static scene for pixel comparisons; sequential captures can differ. Equality includes redacted pixels. No images saved.',
+                note='Keep a static scene for pixel comparisons; sequential captures can differ. Equality uses selected regions only. No images saved.',
                 backends=results)
 
 
