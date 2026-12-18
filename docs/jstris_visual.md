@@ -181,3 +181,25 @@ With Debug mode active, `events.json` and `events.jsonl` include a `stage_timing
 The update does not change placement search semantics, keyboard delays, pace limits, required verification, emergency stops, or local-practice restrictions. No training or model weights are modified.
 
 Regression command: `python -m unittest discover -s tests -p "test_observation_profiling.py" -v`.
+
+
+### Optional capture and inference performance backends
+
+The default GUI and CLI retain Pillow capture, two CPU inference threads, independent passive preview, and full masked debug video. Optional changes are explicit and do not change candidate generation, reaction/keyboard delays, pace ceilings or the requirement for verified observations. Use only in permitted local practice; public rooms are not supported.
+
+Install the optional MSS package with `python -m pip install mss`. First benchmark a static calibrated scene with the GUI/recorder closed:
+```powershell
+python -m external_clients.benchmark_performance capture --samples 30
+python -m external_clients.benchmark_performance inference --model best_models/opens_recovery_20000/model.pth --samples 5
+```
+Replace the model path with the checkpoint you actually use. The capture benchmark compares Pillow, full-primary MSS and calibrated bounding-region MSS without saving images or sending keys. It reports median/p95/mean latency and exact RGB pixel agreement within selected regions against an initial Pillow capture. Keep the screen static for meaningful agreement. The inference benchmark uses deterministic simulator candidates and the same checkpoint, compares CPU thread counts 1/2/4 and CUDA (if available), includes batch preparation, transfer and output retrieval, and reports top-choice agreement and maximum score differences. A small fixture cannot establish match-wide equivalence or strength.
+
+Example opt-in launch after local validation:
+```powershell
+python -m external_clients.jstris_visual --gui --capture-backend mss-region --inference-device cuda --pause-passive-preview --debug-events-only
+```
+MSS needs a valid calibration and matching primary-monitor geometry. Calibration itself remains Pillow-based; region capture returns the same absolute RGB coordinates, with synthetic gray outside the bounding rectangle. No silent fallback on capture/backend mismatch. The optional debug recorder uses its own capture scope and the existing redaction. `--pause-passive-preview` suspends the redundant raw preview during armed/inspect sessions while keeping verified board updates; it resumes on disarm. `--debug-events-only` applies when the Debug mode checkbox is selected: events, placement comparisons, and timing summaries remain, but no video or frame PNGs are collected. For investigating visual recognition errors, omit this option and keep video enabled.
+
+`--inference-device cpu|cuda` and `--inference-threads N` select the runtime before model loading/arming, with CPU and two threads as defaults. CUDA initialization or unsupported models report errors rather than silently falling back. The same selected runtime is used for initial, post-hold and replan scoring. Hardware and checkpoint compatibility require local verification; GPU score rounding can affect near ties. No weights, rewards, training or model architecture are changed.
+
+Regression command: `python -m unittest discover -s tests -p "test_capture_runtime.py" -v`.
