@@ -21,3 +21,6 @@ datasets/
 /logs/tetrio-visual-*/
 /logs/tetrio-recordings/
 /logs/tetrio-calibration*.json
+
+# Local external-client captures, settings and diagnostic archives
+/client_data/
