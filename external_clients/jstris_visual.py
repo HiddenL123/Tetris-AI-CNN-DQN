@@ -434,7 +434,8 @@ def run(args):
     prepared=session_model(args,activity)
     model=prepared.model
     trace('model_ready', reused=getattr(args,'prepared_model',None) is not None, preparation_seconds=prepared.timings)
-    out=args.output or Path('logs')/(args.client+'-visual-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
+    from external_clients.client_paths import session_path
+    out=args.output or session_path(args.client)
     out.mkdir(parents=True,exist_ok=False)
     print('Session folder',out,flush=True)
     start_on_focus=getattr(args,'start_on_focus',False)
@@ -567,7 +568,7 @@ def parser():
     p.add_argument('--client',choices=CLIENTS,default='jstris')
     p.add_argument('--track-seconds',type=int,choices=range(0,11),default=0,
                    help='Observe the first fall during inspection (GUI defaults to 3 seconds)')
-    p.add_argument('--config',type=Path,help='Default logs/<client>-calibration.json')
+    p.add_argument('--config',type=Path,help='Default client_data/<client>-calibration.json')
     modes=p.add_mutually_exclusive_group(required=True)
     modes.add_argument('--gui',action='store_true',help='Open the Windows solo control panel')
     modes.add_argument('--calibrate',action='store_true');modes.add_argument('--inspect',action='store_true');modes.add_argument('--play',action='store_true')
@@ -581,7 +582,9 @@ def parser():
 
 
 def dispatch(args):
-    if args.config is None:args.config=Path('logs')/(args.client+'-calibration.json')
+    if args.config is None:
+        from external_clients.client_paths import calibration_path
+        args.config=calibration_path(args.client)
     if args.gui:
         from external_clients.visual_gui import launch
         return launch(args,dispatch)
