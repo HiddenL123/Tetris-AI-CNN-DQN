@@ -46,19 +46,29 @@ class LivePreviewTests(unittest.TestCase):
         image[228:240, :12] = colors[1]
         self.assertEqual(preview_frame(image, config).unknown_count, 0)
 
-    def test_focus_changes_discard_capture(self):
+    def test_preview_does_not_depend_on_foreground(self):
         image, config, _ = frame()
-        config.update(window_rect=[0,0,800,600], screen_size=list(image.shape[:2]), client='jstris')
-        user = Mock()
-        user.GetForegroundWindow.side_effect = [42, 43]
-        with patch('external_clients.jstris_visual.windows', return_value=user), \
-             patch('external_clients.jstris_visual.title', return_value='Jstris'), \
-             patch('external_clients.jstris_visual.geometry', return_value=config['window_rect']), \
-             patch('external_clients.jstris_visual.screenshot', return_value=image), \
-             patch('external_clients.jstris_visual.check_client'):
-            with self.assertRaisesRegex(DetectionError, 'Focus changed'):
-                capture_preview(config, 'jstris')
-        user.SendInput.assert_not_called()
+        config.update(screen_size=list(image.shape[:2]), client='jstris')
+        with patch('external_clients.jstris_visual.windows', side_effect=AssertionError('No window API expected')), \
+             patch('external_clients.jstris_visual.screenshot', return_value=image):
+            seen = capture_preview(config, 'jstris')
+        self.assertTrue(np.all(seen.cells == -1))
+
+    def test_preview_rejects_dim_or_off_palette_cells(self):
+        image, config, colors = frame()
+        image[228:240, :12] = cv2.cvtColor(np.array([[[90, 255, 80]]], np.uint8), cv2.COLOR_HSV2RGB)[0,0]
+        image[216:228, :12] = cv2.cvtColor(np.array([[[102, 255, 240]]], np.uint8), cv2.COLOR_HSV2RGB)[0,0]
+        self.assertEqual(preview_frame(image, config).cells[19,0], -2)
+        self.assertEqual(preview_frame(image, config).cells[18,0], -2)
+        image[228:240, :12] = colors[0]
+        self.assertEqual(preview_frame(image, config).cells[19,0], 0)
+
+    def test_preview_clears_after_new_empty_frame(self):
+        image, config, colors = frame()
+        image[228:240, :12] = colors[0]
+        self.assertEqual(preview_frame(image, config).cells[19,0], 0)
+        image[228:240, :12] = 0
+        self.assertEqual(preview_frame(image, config).cells[19,0], -1)
 
 
 if __name__ == '__main__':
