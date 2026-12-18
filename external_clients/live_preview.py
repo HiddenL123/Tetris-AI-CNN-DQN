@@ -10,11 +10,15 @@ from . import jstris_palette
 
 @dataclass(frozen=True)
 class PreviewFrame:
-    cells: np.ndarray  # -1 empty, -2 unknown, 0..6 recognized piece colors
+    cells: np.ndarray  # -1 empty, -2 unknown, 0..6 solid, 7..13 ghost, 14 garbage
     hold: int | None
     queue: tuple
     first_unknown_rgb: tuple | None = None
     status: str = 'Raw board (unverified)'
+
+    @property
+    def garbage_count(self):
+        return int(np.count_nonzero(self.cells == jstris_palette.GARBAGE))
 
     @property
     def unknown_count(self):
