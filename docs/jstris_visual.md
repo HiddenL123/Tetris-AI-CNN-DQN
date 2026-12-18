@@ -75,3 +75,11 @@ If it pauses on an unrecoverable observation, inspect `stopped.txt` and `stopped
 ## Architecture references
 
 The passive observer and strict simulator adapter remain separate. The [TetrisAI computer vision project](https://github.com/Sheshkon/TetrisAI) also separates image recognition from game logic; [Tetris-RL](https://github.com/Astru5/Tetris-RL) documents a color-distance screen classifier. [Tetris Bot Protocol](https://github.com/tetris-bot-protocol/tbp-spec) illustrates a structured frontend/engine boundary. These references inform the architecture, not authorization to automate a third-party service; no third-party code was imported. Jstris documents its supported built-in bots in its [changelog](https://jstris.jezevec10.com/about/versions), not a public custom-bot import interface.
+
+## Offline diagnostic recorder
+
+Run `python -m external_clients.record_preview --seconds 20 --fps 20` from the repository root, then focus the calibrated game during the five-second countdown and play manually. Keep playback disarmed. The requested FPS is a ceiling; actual frame timestamps are recorded. Wrong focus, window geometry or screen size skips a frame. The recorder never sends keys and does not load a model.
+
+The output directory is `logs/jstris-recordings/<timestamp>/`, with a sibling ZIP containing lossless cropped PNGs and `manifest.json`. The manifest stores elapsed frame timestamps and packed-image rectangle coordinates, not absolute desktop coordinates or window titles. Only the calibrated board, hold and five preview rectangles are saved, without color conversion or resizing. Incorrect or obscured regions can still contain unrelated visible pixels: inspect the archive locally before sharing. The recorder does not upload anything. Do not commit recordings to a public repository. Existing stopped.png and screen.png diagnostics may still capture the full primary screen.
+
+Run `python -m unittest discover -s tests -p "test_record_preview.py" -v` to verify cropping and the mocked archive workflow.
