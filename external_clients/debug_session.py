@@ -144,7 +144,7 @@ class DebugSession:
                        duration_seconds=round(time.monotonic()-self.started,3),
                        frame_count=self.frame_count, video_format=self.video_format,
                        outcome=outcome, recorder_error=self.error,
-                       regions={k:self.config[k] for k in ('screen_size','board','hold','queue')},
+                       regions={k:self.config[k] for k in ('screen_size','board','hold','queue','garbage_meter','garbage_meter_reference','opponent_board') if k in self.config},
                        note='All unselected pixels replaced with gray; withheld frames are fully gray. Frame timestamps are in events.json.')
         (self.folder/'manifest.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
         archive = self.folder.with_suffix('.zip')
