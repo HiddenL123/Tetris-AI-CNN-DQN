@@ -21,7 +21,7 @@ import time
 import cv2
 import numpy as np
 from PIL import ImageGrab,Image
-from external_clients.visual_client import DetectionError,PIECE_NAMES,observe,environment,choose,read_queue,reconcile_advance,same_landing
+from external_clients.visual_client import DetectionError,RoundEnded,check_round_end,PIECE_NAMES,observe,environment,choose,read_queue,reconcile_advance,same_landing
 
 
 CLIENTS={'jstris':'Jstris','tetrio':'TETR.IO'}
@@ -248,6 +248,7 @@ def stable(config,locked,expected_piece,keyboard,timeout=3.,activity=None):
     while time.monotonic()<deadline:
         keyboard.guard();image=screenshot()
         if list(image.shape[:2])!=config['screen_size']:raise DetectionError('Screen geometry changed; recalibrate')
+        check_round_end(image,config)
         try:
             result=observe(image,config,locked,expected_piece)
             # Falling vertically is expected; require stable board/identity/queue,
@@ -276,6 +277,7 @@ def wait_for_advance(config,previous,predicted,keyboard):
     while True:
         keyboard.guard();image=screenshot()
         if list(image.shape[:2])!=config['screen_size']:raise DetectionError('Screen geometry changed; recalibrate')
+        check_round_end(image,config)
         try:
             queue=read_queue(image,config)
             unreadable_since=None
@@ -305,6 +307,7 @@ def movement_frame(config,env,rotation,fallback,keyboard):
         image=screenshot()
         if 'screen_size' in config and list(image.shape[:2])!=config['screen_size']:
             raise DetectionError('Screen geometry changed; recalibrate')
+        check_round_end(image,config)
         try:
             if read_queue(image,config)!=tuple(env.queue):return None
             locked=np.asarray(env.board[2:])
@@ -563,8 +566,11 @@ def run(args):
             with (out/'moves.jsonl').open('a') as f:f.write(json.dumps(record)+'\n')
         print('Placement cap reached; stopped.',flush=True)
     except (DetectionError,KeyboardInterrupt) as error:
-        activity('Input stopped: '+str(error))
-        print('PAUSED:',error,flush=True)
+        terminal=isinstance(error,RoundEnded)
+        if terminal:
+            trace('round_end',step=step,reason=str(error),last_lock_verified=False)
+        activity(('Round ended: ' if terminal else 'Input stopped: ')+str(error))
+        print('ROUND ENDED (possible overlay):' if terminal else 'PAUSED:',error,flush=True)
         (out/'stopped.txt').write_text(str(error))
         try:
             Image.fromarray(diagnostic_screenshot(config,user,hwnd)).save(out/'stopped.png')
