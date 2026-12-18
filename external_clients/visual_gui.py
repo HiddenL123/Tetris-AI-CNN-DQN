@@ -182,6 +182,12 @@ class Panel:
             note += f' (first: row {r+1}, col {c+1})'
             if frame.first_unknown_rgb is not None:
                 note += f'\nMedian RGB {frame.first_unknown_rgb}'
+        if frame.meter_fraction is not None:
+            note += f'\nMeter changed: {frame.meter_fraction:.0%} of height (unverified)'
+        else:
+            note += '\nMeter: not calibrated / unavailable'
+        if frame.opponent_cells is not None:
+            note += '\nOpponent preview: '+str(int((frame.opponent_cells==-2).sum()))+' uncertain cells'
         if frame.hold is None or any(i is None for i in frame.queue):
             note += '\nHold/preview uncertain; retrying'
         self.info.set(f'Raw desktop preview (unverified)\nHold {name(frame.hold)}  Next {" ".join(name(i) for i in frame.queue)}\n{note}\n{frame.status}\nActive pose not assumed')
