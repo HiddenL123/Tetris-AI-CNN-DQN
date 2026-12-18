@@ -333,7 +333,7 @@ def movement_frame(config,env,rotation,fallback,keyboard):
 
 
 @profiled('movement')
-def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,drop_after=0.,metrics=None,audit=None):
+def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,drop_after=0.,metrics=None,audit=None,device='cpu'):
     """Refresh falling-piece pose before every tap; replan when the path drifts."""
     working=copy.deepcopy(env);remaining=list(sequence);replans=0;executed=[]
     fallback_rotation=working.current_rotation;fallback_last_move=working.last_move
@@ -368,7 +368,7 @@ def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,dr
             if not vertical or not same_landing(working,remaining,predicted):
                 attempts+=1
                 metrics['model_replans']+=1
-                _,remaining,predicted=choose(working,model,allow_hold=False,audit=audit,audit_stage='movement_replan')
+                _,remaining,predicted=choose(working,model,device=device,allow_hold=False,audit=audit,audit_stage='movement_replan')
                 # Inference takes time. Re-read before sending any key.
                 continue
         if not remaining:raise DetectionError('Movement plan ended without a lock')
@@ -450,8 +450,8 @@ def run(args):
     if config['practice_garbage'] and args.client!='jstris':raise DetectionError('Practice garbage is currently supported only for Jstris')
     if not 1<=args.max_pieces:raise ValueError('Piece limit must be positive')
     prepared=session_model(args,activity)
-    model=prepared.model
-    trace('model_ready', reused=getattr(args,'prepared_model',None) is not None, preparation_seconds=prepared.timings)
+    model=prepared.model;device=prepared.device
+    trace('model_ready', reused=getattr(args,'prepared_model',None) is not None, preparation_seconds=prepared.timings,device=device,threads=prepared.threads)
     from external_clients.client_paths import session_path
     out=args.output or session_path(args.client)
     out.mkdir(parents=True,exist_ok=False)
@@ -496,7 +496,7 @@ def run(args):
             env.placement_rate=args.pps
             activity('Planning placement')
             audit=(lambda kind,**data:debug_event(kind,step=step,**data)) if debug_event is not None else None
-            action,sequence,predicted=choose(env,model,audit=audit)
+            action,sequence,predicted=choose(env,model,device=device,audit=audit)
             initial_predicted=predicted if audit is not None else None
             record=dict(step=step,current=PIECE_NAMES[observation.piece],hold=observation.hold,queue=observation.queue,
                 origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
@@ -538,7 +538,7 @@ def run(args):
                     raise DetectionError('Hold/preview did not change as expected')
                 observation=swapped;env=environment(observation,model,combo,b2b,time.monotonic()-started)
                 env.placement_rate=args.pps
-                env.hold_used=True;action,sequence,predicted=choose(env,model,allow_hold=False,audit=audit,audit_stage='post_hold')
+                env.hold_used=True;action,sequence,predicted=choose(env,model,device=device,allow_hold=False,audit=audit,audit_stage='post_hold')
                 record.update(executed_after_hold=sequence)
                 trace('post_hold_plan', step=step, sequence=sequence)
             # Base the next deadline on the actual previous lock, never a global
@@ -546,7 +546,7 @@ def run(args):
             drop_after=0. if last_lock is None else last_lock+placement_interval
             activity('Executing verified placement')
             predicted,queue_changed,replans,executed=execute_observed(
-                config,env,sequence,predicted,model,keyboard,args.report,drop_after,record,audit=audit)
+                config,env,sequence,predicted,model,keyboard,args.report,drop_after,record,audit=audit,device=device)
             record['gravity_replans']=replans;record['executed_keys']=executed
             activity('Verifying placement and queue advance')
             verified,combo,b2b,resynchronized=wait_for_advance(config,env,predicted,keyboard)
@@ -597,6 +597,8 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.set_defaults(stop=None,report=None)
     p.add_argument('--client',choices=CLIENTS,default='jstris')
+    p.add_argument('--inference-device',choices=('cpu','cuda'),default='cpu',help='Opt-in inference device; benchmark agreement before selecting CUDA')
+    p.add_argument('--inference-threads',type=int,default=2,choices=range(1,33),metavar='1..32')
     p.add_argument('--capture-backend',choices=('pillow','mss','mss-region'),default='pillow',help='Optional synchronous capture backend; calibration remains Pillow')
     p.add_argument('--debug-events-only',action='store_true',help='When GUI Debug mode is enabled, record events/timings without video')
     p.add_argument('--pause-passive-preview',action='store_true',help='Suspend independent raw preview during armed/inspect sessions; keep verified board display')
