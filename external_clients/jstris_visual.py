@@ -200,8 +200,8 @@ class Keyboard:
         self.wait(self.config['gap_seconds'])
 
 
-def stable(config,locked,expected_piece,keyboard):
-    deadline=time.monotonic()+3.;previous=None;last_error='No stable observation'
+def stable(config,locked,expected_piece,keyboard,timeout=3.,activity=None):
+    deadline=time.monotonic()+timeout;previous=None;last_error='No stable observation'
     while time.monotonic()<deadline:
         keyboard.guard();image=screenshot()
         if list(image.shape[:2])!=config['screen_size']:raise DetectionError('Screen geometry changed; recalibrate')
@@ -212,7 +212,9 @@ def stable(config,locked,expected_piece,keyboard):
             signature=(result.board.tobytes(),result.piece,result.origin[0],result.hold,result.queue,result.rotation)
             if signature==previous:return result
             previous=signature
-        except DetectionError as error:previous=None;last_error=str(error)
+        except DetectionError as error:
+            previous=None;last_error=str(error)
+            if activity:activity('Waiting for readable frame: '+last_error)
         time.sleep(.08)
     raise DetectionError(last_error)
 
@@ -351,6 +353,29 @@ def track_fall(config,env,keyboard,report,seconds):
     return dict(rows=rows,seconds=elapsed,rows_per_second=rows/elapsed)
 
 
+def wait_for_session_window(user,config,client,stop,activity=None,timeout=30.):
+    """Wait for the explicitly armed solo session's calibrated foreground.
+
+    No keys, no window activation, no automatic restarts. Stop remains effective
+    throughout initialization, and focus is still guarded during actual input.
+    """
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        check_stop(stop)
+        if any(user.GetAsyncKeyState(k)&0x8000 for k in (0x78,0x1b)):
+            raise DetectionError('Stopped by F9/Escape')
+        hwnd=user.GetForegroundWindow()
+        try:
+            check_client(title(user,hwnd),client)
+            if geometry(user,hwnd)!=config['window_rect']:
+                raise DetectionError('Window moved/resized; recalibrate')
+            return hwnd
+        except DetectionError as error:
+            if activity:activity('Waiting for calibrated game: '+str(error))
+        time.sleep(.08)
+    raise DetectionError('Startup window wait expired; rearm for a new solo session')
+
+
 def run(args):
     import torch
     from tetris_ai.model import load_multiplayer_weights
@@ -365,25 +390,34 @@ def run(args):
     out=args.output or Path('logs')/(args.client+'-visual-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
     out.mkdir(parents=True,exist_ok=False)
     print('Session folder',out,flush=True)
-    print(f'Start a fresh empty solo game. Focus {CLIENTS[args.client]}, then press F8. F9/Escape aborts.',flush=True)
+    activity=getattr(args,'activity',None) or (lambda message:None)
+    start_on_focus=getattr(args,'start_on_focus',False)
+    print(f'Start a fresh empty solo game. Focus {CLIENTS[args.client]}'+('. GUI session starts on focus.' if start_on_focus else ', then press F8.')+' F9/Escape aborts.',flush=True)
     print('PLAYBACK ENABLED' if args.play else 'READ ONLY: no keyboard input will be sent',flush=True)
     print(f'Pace ceiling: {args.pps:g} pieces/s; observation delay: {args.reaction_ms:g} ms +/-{args.timing_jitter:.0%}. No catch-up bursts.',flush=True)
-    released=False
-    while True:
-        check_stop(args.stop)
-        down=user.GetAsyncKeyState(0x77)&0x8000
-        if released and down:break
-        if not down:released=True
-        if any(user.GetAsyncKeyState(k)&0x8000 for k in (0x78,0x1b)):return
-        time.sleep(.05)
-    hwnd=user.GetForegroundWindow();keyboard=Keyboard(user,hwnd,config,args.stop)
+    if start_on_focus:
+        activity('Waiting for calibrated solo game focus')
+        hwnd=wait_for_session_window(user,config,args.client,args.stop,activity)
+    else:
+        activity('Waiting for F8')
+        released=False
+        while True:
+            check_stop(args.stop)
+            down=user.GetAsyncKeyState(0x77)&0x8000
+            if released and down:break
+            if not down:released=True
+            if any(user.GetAsyncKeyState(k)&0x8000 for k in (0x78,0x1b)):return
+            time.sleep(.05)
+        hwnd=user.GetForegroundWindow()
+    keyboard=Keyboard(user,hwnd,config,args.stop)
     locked=np.zeros((20,10),dtype=np.uint8);current=None;combo=-1;b2b=0;hold=-1;expected_queue=None
     started=time.monotonic();last_lock=None;last_seen=None
     try:
         for step in range(args.max_pieces):
             reaction_delay,placement_interval=sample_timing(timing_rng,args.pps,args.reaction_ms,args.timing_jitter)
             # wait_for_advance already validated two frames, including falling motion.
-            observation=last_seen if last_seen is not None else stable(config,locked,current,keyboard)
+            activity('Synchronizing initial board' if last_seen is None else 'Verified board; preparing next placement')
+            observation=last_seen if last_seen is not None else stable(config,locked,current,keyboard,timeout=12. if step==0 else 3.,activity=activity)
             if args.report:args.report(observation)
             if args.play:keyboard.wait(reaction_delay)
             if observation.hold!=hold:raise DetectionError('Unexpected hold; fresh empty game required')
@@ -391,6 +425,7 @@ def run(args):
                 raise DetectionError('Preview shift mismatch')
             env=environment(observation,model,combo,b2b,time.monotonic()-started)
             env.placement_rate=args.pps
+            activity('Planning placement')
             action,sequence,predicted=choose(env,model)
             record=dict(step=step,current=PIECE_NAMES[observation.piece],hold=observation.hold,queue=observation.queue,
                 origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
@@ -434,9 +469,11 @@ def run(args):
             # Base the next deadline on the actual previous lock, never a global
             # schedule: slow inference must not be followed by catch-up bursts.
             drop_after=0. if last_lock is None else last_lock+placement_interval
+            activity('Executing verified placement')
             predicted,queue_changed,replans,executed=execute_observed(
                 config,env,sequence,predicted,model,keyboard,args.report,drop_after,record)
             record['gravity_replans']=replans;record['executed_keys']=executed
+            activity('Verifying placement and queue advance')
             verified,combo,b2b,resynchronized=wait_for_advance(config,env,predicted,keyboard)
             now=time.monotonic()
             record['lock_interval_seconds']=None if last_lock is None else now-last_lock
@@ -452,6 +489,7 @@ def run(args):
             with (out/'moves.jsonl').open('a') as f:f.write(json.dumps(record)+'\n')
         print('Placement cap reached; stopped.',flush=True)
     except (DetectionError,KeyboardInterrupt) as error:
+        activity('Input stopped: '+str(error))
         print('PAUSED:',error,flush=True)
         Image.fromarray(screenshot()).save(out/'stopped.png')
         (out/'stopped.txt').write_text(str(error))
