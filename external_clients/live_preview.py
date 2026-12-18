@@ -5,6 +5,7 @@ import numpy as np
 import cv2
 
 from .visual_client import DetectionError, HUES, crop, piece_in_box
+from . import jstris_palette
 
 
 @dataclass(frozen=True)
@@ -13,6 +14,7 @@ class PreviewFrame:
     hold: int | None
     queue: tuple
     first_unknown_rgb: tuple | None = None
+    status: str = 'Raw board (unverified)'
 
     @property
     def unknown_count(self):
@@ -50,9 +52,9 @@ def preview_cells(image, rect):
     return cells
 
 
-def _piece(image, rect, empty_allowed=False):
+def _piece(image, rect, empty_allowed=False, client=None):
     try:
-        return piece_in_box(image, rect, empty_allowed=empty_allowed)
+        return piece_in_box(image, rect, empty_allowed=empty_allowed, client=client)
     except DetectionError:
         return None
 
@@ -61,7 +63,9 @@ def preview_frame(image, config):
     """Allow partial board/hold/preview recognition; do not guess active pose."""
     if len(config['queue']) != 5:
         raise DetectionError('Exactly five preview rectangles must be calibrated')
-    cells = preview_cells(image, config['board'])
+    client = config.get('client')
+    cells = (jstris_palette.classify_board(crop(image, config['board']))
+             if client == 'jstris' else preview_cells(image, config['board']))
     # Report the median RGB at the first uncertain cell, rather than silently
     # treating a ghost, shadow, animation or off-palette pixel as empty.
     unknown = np.argwhere(cells == -2)
@@ -74,12 +78,10 @@ def preview_frame(image, config):
                        int((c+.3)*w/10):int((c+.7)*w/10)]
         if sample.size:
             first_rgb = tuple(map(int, np.median(sample.reshape(-1, 3), axis=0)))
-    return PreviewFrame(
-        cells,
-        _piece(image, config['hold'], empty_allowed=True),
-        tuple(_piece(image, box) for box in config['queue']),
-        first_rgb,
-    )
+    hold = _piece(image, config['hold'], empty_allowed=True, client=client)
+    queue = tuple(_piece(image, box, client=client) for box in config['queue'])
+    status = jstris_palette.frame_status(cells, hold, queue)
+    return PreviewFrame(cells, hold, queue, first_rgb, status)
 
 
 def capture_preview(config, client):
@@ -96,4 +98,4 @@ def capture_preview(config, client):
     image = screenshot()
     if list(image.shape[:2]) != config['screen_size']:
         raise DetectionError('Screen geometry changed; recalibrate')
-    return preview_frame(image, config)
+    return preview_frame(image, {**config, 'client': client})
