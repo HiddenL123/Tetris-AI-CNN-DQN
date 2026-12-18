@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from curriculum.guided import Guided, guided_loss, pack_demo, hardest_demo
+from curriculum.guided import Guided, guided_loss, pack_demo, hardest_demo, pack_trajectories
 from curriculum.legacy.run_curriculum_v4 import ranking_loss
 
 
@@ -100,3 +100,36 @@ class GuidedTests(TestCase):
         rng.setstate(state)
         cache.update(Linear(),rng,args)
         self.assertEqual(cache.metrics(),first)
+
+
+    def test_trajectory_preserves_branch_order_and_all_prefixes(self):
+        states = [([[0]],[i],[0]) for i in range(2)]
+        row = dict(paths=[[1,2,3],[1,4,5]],depth=3,
+                   nodes=[dict(states=states,valid=[i]) for i in (0,1,0,1)])
+        paths = pack_trajectories(row)
+        self.assertEqual([len(p) for p in paths],[3,3])
+        self.assertIs(paths[0][0],paths[1][0])
+        self.assertIs(paths[0][1],paths[1][1])
+        self.assertEqual(paths[0][2][1].tolist(),[True,False])
+        self.assertEqual(paths[1][2][1].tolist(),[False,True])
+
+    def test_full_trajectory_update(self):
+        states = [([[0]],[i],[0]) for i in range(2)]
+        row = dict(paths=[[1,2,3,4,5]],depth=5,
+                   nodes=[dict(states=states,valid=[0]) for _ in range(5)])
+        paths = pack_trajectories(row)
+        cache = Guided.__new__(Guided)
+        cache.trajectory_mode = True
+        cache.groups = {'custom_family':[paths]}
+        cache.anchors = [(paths[0][0][0],np.array([1.,2.],dtype=np.float32))]*4
+        cache.draws,cache.losses = Counter(),[]
+        args = SimpleNamespace(device='cpu',margin=.12,anchor_weight=5.,hard_demo_pool=3)
+        model = Linear()
+        loss = cache.update(model,random.Random(42),args)
+        self.assertTrue(np.isfinite(loss))
+        draws = cache.metrics()['draws']
+        self.assertEqual(draws['trajectory_positions'],5)
+        self.assertEqual(draws['teacher_forced_corrections'],5)
+        for i in range(5):
+            self.assertEqual(draws[f'custom_family_depth_{i}_attempts'],1)
+        self.assertIsNotNone(model.scale.grad)

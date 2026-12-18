@@ -65,3 +65,26 @@ other multi-spin chains require new verified multi-goal trajectories; they
 are not implemented by this continuation. The Jstris pilot currently
 uses hard-drop-only search, so tuck-dependent spin acquisition must be
 evaluated in the simulator until legal tuck execution is supported.
+
+
+## Complete-trajectory curriculum (recommended continuation)
+
+Use a fresh output path, `logs/opens20k-tactical-trajectories`, and append
+`--trajectory-mode` to the above training command. This replaces isolated
+node sampling with complete, ordered, certified paths of arbitrary length.
+Each update selects a family uniformly, a root within the family and a
+certified path; optional hard mining selects among root proposals. It evaluates
+every legal action at each prefix, then follows the certified teacher state
+even when the model's highest-ranked move is wrong. This is teacher forcing,
+not an autonomous rollout; the all-known metric is conditional on teacher
+prefixes. Each prefix contributes equally to the trajectory mean loss, and
+four frozen champion anchors preserve ordinary play. Backward per prefix
+keeps memory bounded. The report counts attempts, certified choices and
+corrections at every depth and family. Autonomous validation remains separate.
+
+New banks can introduce arbitrary category names without changing the sampler.
+Existing banks certify one terminal TSD or TST; a multi-spin chain must first
+be legally certified and exported as a complete replay tree. This change
+does not invent new setup data. Use a new output because the resume settings
+pin the sampling mode. An update now covers one full path rather than eight
+independent decisions; the two update counts are not directly comparable.

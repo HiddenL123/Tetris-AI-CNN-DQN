@@ -39,6 +39,37 @@ def pack_demo(row, *, spatial=False):
     return groups
 
 
+def pack_trajectories(row):
+    """Map the certified replay tree's preorder nodes to complete lock paths."""
+    paths = row['paths']
+    if not paths or any(len(p)!=row['depth'] for p in paths):
+        raise ValueError('Expected complete equal-length certified paths')
+    iterator = iter(row['nodes'])
+    prefixes = {}
+
+    def visit(prefix, tails):
+        groups = {}
+        for tail in tails:
+            if tail:
+                groups.setdefault(tail[0],[]).append(tail[1:])
+        if not groups:
+            return
+        node = next(iterator)
+        mask = np.zeros(len(node['states']),dtype=bool)
+        mask[node['valid']] = True
+        if not mask.any():
+            raise ValueError('Missing certified actions')
+        prefixes[prefix] = (compact(node['states']),mask)
+        for action,remaining in groups.items():
+            if any(remaining):
+                visit(prefix+(action,),remaining)
+
+    visit((),paths)
+    if next(iterator,None) is not None:
+        raise ValueError('Unexpected extra replay nodes')
+    return [tuple(prefixes[tuple(path[:i])] for i in range(len(path))) for path in paths]
+
+
 def forward(model, samples, device):
     inputs = [torch.as_tensor(np.concatenate(parts),device=device)
               for parts in zip(*(x[0] for x in samples))]
@@ -122,8 +153,9 @@ class Guided:
                     raise ValueError('Invalid anchor scores')
                 self.anchors.append((parts,target))
         print('FROZEN_TARGETS',len(self.anchors),flush=True)
-        self.groups = {k:[] for k in ('raised','original','donation','triple')}
-        if any(m.get('category')=='opening' for m in dataset.meta):
+        self.trajectory_mode = getattr(a,'trajectory_mode',False)
+        self.groups = {} if self.trajectory_mode else {k:[] for k in ('raised','original','donation','triple')}
+        if not self.trajectory_mode and any(m.get('category')=='opening' for m in dataset.meta):
             self.groups['opening'] = []
         self.spatial_weight = getattr(a,'spatial_weight',0.)
         if self.spatial_weight:
@@ -137,11 +169,14 @@ class Guided:
                     torch.nn.Conv2d(32,1,1)).to(a.device)
         for i,ref in enumerate(sorted(refs),1):
             r = dataset.get(ref)
-            key = r['augmentation']['category']
-            self.groups[key].append(pack_demo(r,spatial=self.head is not None))
+            key = r.get('augmentation',{}).get('category',r.get('external_family','other'))
+            if self.trajectory_mode:
+                self.groups.setdefault(key,[]).append(pack_trajectories(r))
+            else:
+                self.groups[key].append(pack_demo(r,spatial=self.head is not None))
             if i%500==0:
                 print('PACKED',i,flush=True)
-        if not all(self.groups.values()):
+        if not self.groups or not all(self.groups.values()):
             raise ValueError('Missing demonstration family')
         self.settings = dict(version=1,controls=controls.signature(),anchors=a.anchor_count,
                              anchor_weight=a.anchor_weight,counts={k:len(v) for k,v in self.groups.items()})
@@ -149,10 +184,57 @@ class Guided:
             self.settings.update(spatial_weight=self.spatial_weight,head_lr=a.head_lr)
         if getattr(a,'hard_demo_pool',1)>1:
             self.settings.update(hard_demo_pool=a.hard_demo_pool,hard_demo_slots=a.hard_demo_slots)
+        if self.trajectory_mode:
+            self.settings.update(trajectory_mode=True)
         self.draws = Counter()
         self.losses = []
 
+    def trajectory_update(self,model,rng,a):
+        # Every update traverses one whole certified path. The model scores all
+        # legal moves at each prefix, but the next state is the teacher state
+        # (teacher forcing), not an unverified continuation of a wrong move.
+        family = rng.choice(sorted(self.groups))
+        proposals = [rng.choice(rng.choice(self.groups[family]))
+                     for _ in range(a.hard_demo_pool)]
+        if len(proposals)>1:
+            root,gap = hardest_demo(model,[p[0] for p in proposals],a.device,a.margin)
+            path = next(p for p in proposals if p[0] is root)
+        else:
+            path = proposals[0]
+        # Evaluate all decisions in order, retaining per-depth feedback.
+        # Per-prefix backward bounds memory even for much longer paths.
+        all_known = True
+        ranking_sum = 0.
+        model.train()
+        for depth,sample in enumerate(path):
+            q = forward(model,[sample],a.device)[0]
+            mask = torch.as_tensor(sample[1],device=a.device,dtype=torch.bool)
+            known = bool(mask[q.detach().argmax()].item())
+            all_known &= known
+            good = q[mask].max()
+            other = q[~mask].max() if (~mask).any() else good-a.margin
+            ranking = F.relu(a.margin+other-good)
+            (ranking/len(path)).backward()
+            ranking_sum += ranking.detach().item()/len(path)
+            self.draws[f'{family}_depth_{depth}_attempts']+=1
+            self.draws[f'{family}_depth_{depth}_known']+=int(known)
+            self.draws['teacher_forced_corrections']+=int(not known)
+        anchors = rng.sample(self.anchors,4)
+        scores = forward(model,anchors,a.device)
+        preserve = torch.stack([F.smooth_l1_loss(q-q.mean(),
+                            (target:=torch.as_tensor(sample[1],device=a.device))-target.mean())
+                            for q,sample in zip(scores,anchors)]).mean()
+        (a.anchor_weight*preserve).backward()
+        self.draws['trajectories']+=1
+        self.draws['trajectory_positions']+=len(path)
+        self.draws[family+'_trajectories']+=1
+        self.draws[family+'_all_known']+=int(all_known)
+        self.losses.append(torch.stack([preserve.new_tensor(ranking_sum),preserve.detach()]))
+        return ranking_sum+a.anchor_weight*preserve.detach().item()
+
     def update(self,model,rng,a):
+        if getattr(self,'trajectory_mode',False):
+            return self.trajectory_update(model,rng,a)
         families = ['raised']*4 + ['original','donation','triple','triple']
         # One Triple finish per update. Shuffle the other finish and four
         # starting positions across families, retaining intermediate practice.
