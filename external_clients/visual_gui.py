@@ -141,12 +141,20 @@ class Panel:
         for r in range(20):
             for c in range(10):
                 label = int(frame.cells[r, c])
-                fill = COLORS[label] if label >= 0 else ('#1e3047' if label == -1 else '#a38b61')
+                if 0 <= label < 7:
+                    fill = COLORS[label]
+                elif 7 <= label < 14:
+                    color = COLORS[label-7]
+                    fill = '#' + ''.join(f'{int(color[i:i+2],16)//2:02x}' for i in (1,3,5))
+                else:
+                    fill = '#1e3047' if label == -1 else '#a38b61'
                 self.canvas.create_rectangle(c*18+1, r*18+1, c*18+17, r*18+17, fill=fill, outline='')
         def name(i):
             return '?' if i is None else ('-' if i == -1 else PIECE_NAMES[i])
         unknown = frame.unknown_count
         note = f'{unknown} uncertain cells; retrying' if unknown else 'Raw cells readable'
+        ghost_count = int(((frame.cells >= 7) & (frame.cells < 14)).sum())
+        note += f'\nGhost cells: {ghost_count}'
         if unknown:
             r, c = next((r, c) for r in range(20) for c in range(10) if frame.cells[r, c] == -2)
             note += f' (first: row {r+1}, col {c+1})'
@@ -154,7 +162,7 @@ class Panel:
                 note += f'\nMedian RGB {frame.first_unknown_rgb}'
         if frame.hold is None or any(i is None for i in frame.queue):
             note += '\nHold/preview uncertain; retrying'
-        self.info.set(f'Raw desktop preview (unverified)\nHold {name(frame.hold)}  Next {" ".join(name(i) for i in frame.queue)}\n{note}\nActive pose not assumed')
+        self.info.set(f'Raw desktop preview (unverified)\nHold {name(frame.hold)}  Next {" ".join(name(i) for i in frame.queue)}\n{note}\n{frame.status}\nActive pose not assumed')
 
     def preview_tick(self):
         """At most one short capture worker. Never share Tk objects with it."""
