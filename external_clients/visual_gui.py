@@ -103,6 +103,10 @@ class Panel:
         debug = ttk.Checkbutton(actions, text='Debug mode', variable=self.debug_mode)
         debug.pack(side='left', padx=(0, 8))
         self.controls.append(debug)
+        self.practice_garbage = tk.BooleanVar(value=getattr(defaults,'practice_garbage',False))
+        garbage = ttk.Checkbutton(actions,text='Practice garbage',variable=self.practice_garbage)
+        garbage.pack(side='left',padx=(0,8))
+        self.controls.append(garbage)
         ttk.Label(body, text='Session log', font=('Segoe UI', 10, 'bold')).grid(row=9, column=0, sticky='w', pady=(16, 4))
         self.log = tk.Text(body, width=62, height=10, wrap='word', state='disabled',
                            bg='#142135', fg='#dce8f5', relief='flat', padx=10, pady=8)
@@ -267,6 +271,7 @@ class Panel:
             return
         args = copy.copy(self.defaults)
         args.client, args.config, args.gui = self.key, self.path, False
+        args.practice_garbage = self.key=='jstris' and self.practice_garbage.get()
         # Explicit reset avoids inheriting an unrelated mode from CLI defaults.
         for name in ('inspect', 'play', 'calibrate'):
             setattr(args, name, name == mode)
@@ -291,7 +296,8 @@ class Panel:
                 return
         if mode == 'play' and not messagebox.askokcancel('Arm solo playback',
                 f'Allow keyboard input for up to {args.max_pieces} pieces in {self.client.get()}?\n'
-                'Use only permitted solo practice. Verify calibration first. F9 stops playback.',
+                ('Use only permitted local built-in-bot practice; never public rooms. ' if args.practice_garbage else 'Use only permitted solo practice. ')+
+                'Verify calibration first. F9 stops playback.',
                 default='cancel'):
             return
         self.preview_generation += 1  # discard any in-flight preview when mode changes
@@ -319,6 +325,7 @@ class Panel:
                     debug = DebugSession(config, args.client, settings={
                         'model': args.model.name, 'pps': args.pps,
                         'reaction_ms': args.reaction_ms, 'max_pieces': args.max_pieces,
+                        'practice_garbage': args.practice_garbage,
                         'model_preparation_seconds': args.prepared_model.timings,
                     })
                     report, activity = args.report, args.activity
