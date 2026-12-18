@@ -36,10 +36,14 @@ The deliverable is the trained CNN. Search supplies reachable movement sequences
 | `tests/`, `docs/` | Regression tests and workflow documentation |
 | `datasets/`, `best_models/`, `benchmarks/`, `ratings/`, `logs/`, `external/` | Data, protected models, outputs and optional external sources; paths unchanged |
 
-Run all commands from the repository root with `python -m`. Root launchers,
-`scripts/` and `tetris_external_curriculum/` are compatibility shims; use the new
-packages for new imports. Existing checkpoint and puzzle-bank module names remain
-resolvable through aliases. No implementations are duplicated.
+Run all commands from the repository root with `python -m`. Launchers live in
+`scripts/` (e.g. `python -m scripts.run_curriculum_v6` or
+`python -m scripts.run_app_comparison`); canonical package commands such as
+`python -m curriculum.run_curriculum_v6` are unchanged. Historical root aliases
+are registered lazily when a project package is imported. For standalone
+trusted checkpoint inspection, import `tetris_ai` before deserialization.
+Old direct root commands such as `python run_curriculum_v6.py` are retired.
+No implementations are duplicated.
 
 See [the current curriculum pipeline](docs/curriculum.md),
 [external imports](docs/external_curriculum.md), [the ladder](docs/ladder.md) and

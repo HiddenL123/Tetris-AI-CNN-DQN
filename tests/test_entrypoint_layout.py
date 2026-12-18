@@ -3,12 +3,18 @@ import importlib
 import pickle
 from pathlib import Path
 import unittest
+import tetris_ai  # Register historical root aliases before imports/unpickling.
 
 
 class EntrypointLayoutTests(unittest.TestCase):
     def test_legacy_modules_are_canonical_modules(self):
         pairs = {
             'run_train': 'rl.run_train',
+            'scripts.run_train': 'rl.run_train',
+            'scripts.run_curriculum_v6': 'curriculum.run_curriculum_v6',
+            'scripts.run_app_comparison': 'curriculum.run_app_comparison',
+            'learning_rate_diagnostics': 'tools.diagnostics.learning_rate_diagnostics',
+            'scripts.learning_rate_diagnostics': 'tools.diagnostics.learning_rate_diagnostics',
             'run_ppo': 'rl.run_ppo',
             'run_curriculum_v4': 'curriculum.legacy.run_curriculum_v4',
             'run_curriculum_v5': 'curriculum.legacy.run_curriculum_v5',
@@ -33,6 +39,11 @@ class EntrypointLayoutTests(unittest.TestCase):
             with self.subTest(old=old):
                 restored = pickle.loads(f'c{old}\n{name}\n.'.encode('ascii'))
                 self.assertIs(restored, getattr(importlib.import_module(new), name))
+
+    def test_root_has_no_python_launchers(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(list(root.glob('run_*.py')), [])
+        self.assertFalse((root / 'learning_rate_diagnostics.py').exists())
 
     def test_experiment_roots_still_point_to_repository(self):
         root = Path(__file__).resolve().parents[1]
