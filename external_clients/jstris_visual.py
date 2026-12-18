@@ -549,10 +549,12 @@ def run(args):
             record['garbage_holes']=list(verified.garbage_holes)
             trace('verified_placement', **record)
             if audit is not None:
-                from external_clients.decision_audit import compare_boards,safe_emit
+                from external_clients.decision_audit import compare_boards,compare_after_garbage,safe_emit
                 safe_emit(audit,'placement_comparison',lambda:dict(
                     original=compare_boards(initial_predicted.board[2:],verified.board),
                     final=compare_boards(predicted.board[2:],verified.board),
+                    original_after_garbage=compare_after_garbage(initial_predicted.board[2:],verified.board,verified.garbage_holes),
+                    final_after_garbage=compare_after_garbage(predicted.board[2:],verified.board,verified.garbage_holes),
                     actual_combo=int(combo),actual_back_to_back=int(b2b),
                     original_combo=int(initial_predicted.combo),original_back_to_back=int(initial_predicted.back_to_back),
                     final_combo=int(predicted.combo),final_back_to_back=int(predicted.back_to_back),
