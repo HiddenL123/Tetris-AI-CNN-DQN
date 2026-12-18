@@ -95,3 +95,36 @@ def reconcile_observed_lock(before, placed_cells, piece, after, max_rows=12):
     shift=infer_garbage_shift(cleared,after,max_rows)
     return None if shift is None else {'cleared_lines':lines,'inserted_rows':shift.rows,
                                        'holes':shift.holes}
+
+
+def visible_insertions(before, cells, garbage_id=14, max_rows=12):
+    """Enumerate occupancy-only shifts supported by visible gray rows.
+
+    before is a predicted post-lock, post-clear 20x10 binary board.
+    cells is the visible palette including the next active piece. Its ghost
+    cells must already have been removed. A new row must have nine gray
+    cells; its non-gray column is a hole (possibly covered by the active
+    piece). The caller must independently verify the complete active shape
+    and queue transition. No hidden cells may be lost.
+    """
+    before,cells=np.asarray(before),np.asarray(cells)
+    if before.shape!=(20,10) or cells.shape!=(20,10):
+        raise ValueError('Expected 20x10 boards')
+    if not np.isin(before,(0,1)).all() or not np.isin(cells,[-1,*range(7),garbage_id]).all():
+        raise ValueError('Invalid or unknown visible cell labels')
+    if not 0<=max_rows<20:
+        raise ValueError('Invalid maximum shift')
+    occupied=cells>=0
+    for n in range(max_rows+1):
+        if n:
+            if np.any(before[:n]):continue
+            gray=cells[-n:]==garbage_id
+            if not np.all(gray.sum(axis=1)==9):continue
+            locked=np.vstack((before[n:].astype(bool),gray))
+            holes=tuple(int(np.flatnonzero(~row)[0]) for row in gray)
+        else:
+            locked=before.astype(bool)
+            holes=()
+        if np.any(locked&~occupied) or np.any((cells==garbage_id)&~locked):
+            continue
+        yield locked,GarbageShift(n,holes)
