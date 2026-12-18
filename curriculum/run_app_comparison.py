@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from curriculum.run_curriculum_v6 import atomic_json,read_json,digest
+from curriculum.run_curriculum_v6 import atomic_json,read_json,digest,Bank
 
 
 def main():
@@ -39,22 +39,29 @@ def main():
     if not a.execute: return
     a.output.mkdir(parents=True,exist_ok=True)
     plan=a.output/'comparison_plan.json'
-    settings=dict(commands=commands,weights_sha256=digest(a.weights))
-    if plan.exists():
-        if not a.resume or read_json(plan)!=settings: raise ValueError('Plan differs; use same settings and --resume or new output')
-    else:
-        if a.resume: raise ValueError('No plan to resume')
-        if any(a.output.iterdir()): raise ValueError('Output already used')
-        atomic_json(plan,settings)
     from tetris_ai.collection_io import writer_lock
-    with writer_lock(a.output/'comparison.writer.lock'):
+    lock=a.output.with_name(a.output.name+'.writer.lock')
+    with writer_lock(lock):
+        settings=dict(commands=commands,weights_sha256=digest(a.weights),
+                      bank=Bank(a.bank,1).signature(),controls=Bank(a.controls,1).signature())
+        if plan.exists():
+            if not a.resume or read_json(plan)!=settings: raise ValueError('Plan differs; use same settings and --resume or new output')
+        else:
+            if a.resume: raise ValueError('No plan to resume')
+            if any(a.output.iterdir()): raise ValueError('Output already used')
+            atomic_json(plan,settings)
         for arm,cmd in commands.items():
             folder=a.output/arm
             if (folder/'status.json').exists():
                 status=read_json(folder/'status.json')
-                if status.get('phase')=='complete' and status.get('step',0)>=a.updates: continue
+                if (status.get('phase')=='complete' and status.get('step',0)>=a.updates
+                        and (folder/'model_final.pth').exists() and (folder/'history.json').exists()
+                        and read_json(folder/'history.json')[-1]['step']>=a.updates): continue
             if (folder/'training_state.pt').exists():
                 cmd=cmd+['--resume']
+            if (digest(a.weights)!=settings['weights_sha256'] or Bank(a.bank,1).signature()!=settings['bank']
+                    or Bank(a.controls,1).signature()!=settings['controls']):
+                raise ValueError('Comparison inputs changed')
             subprocess.run(cmd,check=True)
         result={}
         for arm in commands:
@@ -62,6 +69,8 @@ def main():
             result[arm]=[dict(step=r['step'],validation=r['flexible']['validation'],
                 families=r['flexible']['families'],agreement=r['flexible']['champion_control_agreement'],
                 cached_alternatives=r['flexible']['cached_alternatives'],
+                draws=r['guided']['draws'],loss=r['loss'],
+                suffix_family_success=r['flexible'].get('suffix_family_success'),
                 next_suffix_horizon=r['flexible'].get('next_suffix_horizon')) for r in rows]
         atomic_json(a.output/'comparison.json',result)
         print('COMPARISON_COMPLETE',a.output/'comparison.json',flush=True)

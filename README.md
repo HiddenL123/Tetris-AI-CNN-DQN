@@ -43,8 +43,8 @@ resolvable through aliases. No implementations are duplicated.
 
 See [the current curriculum pipeline](docs/curriculum.md),
 [external imports](docs/external_curriculum.md), [the ladder](docs/ladder.md) and
-[project instructions](AGENTS.md). The classic CNN is the primary curriculum
-architecture; V3 10k is the tactical starting checkpoint. Older RL experiment
+[project instructions](AGENTS.md). The current comparison starts from Opens Recovery 20k. Earlier curriculum
+runs used V3 10k and other preserved checkpoints. Older RL experiment
 commands below are reference workflows, not instructions to restart them.
 
 

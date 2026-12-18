@@ -227,7 +227,7 @@ def train(a):
     guided = None
     if getattr(a,'guided_controls',None):
         if getattr(a,'flexible_app',False):
-            if a.comparison_arm:
+            if getattr(a,'comparison_arm',None):
                 from curriculum.comparison import Comparison
                 guided = Comparison(a,bank,refs,model)
             else:
@@ -250,7 +250,7 @@ def train(a):
         if a.device=='cuda': torch.cuda.set_rng_state_all(ck['cuda_rng'])
         start=ck['step']; history=ck['history']; best=ck['best']
         if getattr(a,'flexible_app',False): guided.restore_report(history)
-        if a.comparison_arm: guided.restore_state(ck['comparison_state'])
+        if getattr(a,'comparison_arm',None): guided.restore_state(ck['comparison_state'])
     atomic_json(a.output/'config.json',settings)
     updates=a.updates or max(1,round(a.epochs*len(refs)/a.batch)); window=[]
     if updates<start: raise ValueError('Target updates below resumed step')
@@ -303,7 +303,7 @@ def train(a):
         weight_save(a.output/f'model_update{step}.pth',model)
         checkpoint = dict(settings=settings,step=step,model=model.state_dict(),optimizer=opt.state_dict(),rng=rng.getstate(),torch_rng=torch.get_rng_state(),cuda_rng=torch.cuda.get_rng_state_all() if a.device=='cuda' else [],history=history,best=best)
         if head is not None: checkpoint['spatial_head'] = head.state_dict()
-        if a.comparison_arm: checkpoint['comparison_state'] = guided.extra_state()
+        if getattr(a,'comparison_arm',None): checkpoint['comparison_state'] = guided.extra_state()
         atomic_torch(state,checkpoint)
         if step%5000==0:
             milestone=a.output/f'training_state_update{step}.pt'
