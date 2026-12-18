@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import numpy as np
 import torch
-from run_train import parser,train,save_weights
+from rl.run_train import parser,train,save_weights
 from tetris_ai.model import MultiplayerCNN,load_multiplayer_weights
 from tetris_ai.multiplayer import BattleMatch
 from tetris_ai.frozen_opponents import FrozenOpponents

@@ -1,11 +1,17 @@
 # Training design and experiments
 
+## Quick DQN validation
+
+Fresh `rl.run_train` runs with periodic evaluation enabled default to `--eval-opponent panel`. The six frozen CNNs in `best_models/training_opponents.json` play at equal speed across balanced, combo and pressure rules. Each pair plays both seats with the same seed. Defaults are one seed (20000), 300 pieces and 36 games per checkpoint. Increase `--eval-episodes` to use more seeds. Validation stays disabled with `--eval-every 0`. The training opponent mix is independent.
+
+The run stores opponent hashes and verifies the roster against the archive. Full resumes retain their original settings. Explicit `--eval-opponent all` runs the three legacy heuristics, with five seeds by default. TensorBoard reports decided win rate and wins over all games separately. Selection still ranks by wins over all games, median pieces and mean sent. The quick panel uses development seeds and does not update Elo.
+
 ## Residual-context architecture experiment
 
 The user authorized testing a different CNN. `residual_context` keeps observation format4, the20x10 visible board and scalar-Q semantics. It adds deterministic row/column coordinate channels and conditions the spatial stem on the normalized scalar/action context. Three48-channel residual blocks use first-convolution dilations1,2,4 and GroupNorm; a1x1 projection reduces channels to8 without pooling away cell positions. Flattened spatial features and96 context features feed a256/128 head. There are618,761 trainable parameters versus3,476,802 in classic. Smaller parameter count does not itself prove better learning or faster throughput.
 
 ```powershell
-python -m scripts.run_architecture_experiment --output logs/residual-context-20261202
+python -m rl.experiments.run_architecture_experiment --output logs/residual-context-20261202
 python -m tensorboard.main --logdir logs/residual-context-20261202/training --port 6014
 ```
 
@@ -20,7 +26,7 @@ Weights and full checkpoints now carry an independent `architecture` tag. Missin
 The 100,000-step recovery pilot learned occasional clears and attacks but still lost all nine diagnostic games. The next experiment keeps its architecture, reward, mixed rules, heuristic mixture, recovery starts, teacher settings and exploration schedule. Only frozen-CNN opponents are removed:
 
 ```powershell
-python run_train.py --steps 100000 --seed 42 --profile mixed --opponent mixed --vary-rules --self-play-every 0 --self-play-probability 0 --save-every 10000 --eval-every 25000 --eval-episodes 5 --eval-seed 20000 --eval-max-pieces 300
+python -m rl.run_train --steps 100000 --seed 42 --profile mixed --opponent mixed --vary-rules --self-play-every 0 --self-play-probability 0 --save-every 10000 --eval-every 25000 --eval-episodes 5 --eval-seed 20000 --eval-max-pieces 300
 ```
 
 Start fresh for this comparison. `--resume` deliberately restores the old experiment settings, including self-play. Validation runs 15 unassisted games every 25,000 placements: five seeds per profile against the balanced heuristic. It writes `validation/stepN.json`, TensorBoard `validation*` metrics and a weight snapshot. A final validation also runs when the requested total is not an interval boundary. Validation does not advance the training match or consume training RNG state.
@@ -70,7 +76,7 @@ Immediate projections respect the actual learner/enemy lock clock, cancellation 
 Defaults remain version 4 to preserve the ongoing self-play ablation. To run a bounded v5 pipeline check:
 
 ```powershell
-python run_train.py --observation-version 5 --steps 12 --warmup 2 --batch-size 2 --train-every 1 --memory 16 --device cpu --threads 1 --max-pieces 3 --self-play-every 0
+python -m rl.run_train --observation-version 5 --steps 12 --warmup 2 --batch-size 2 --train-every 1 --memory 16 --device cpu --threads 1 --max-pieces 3 --self-play-every 0
 python -B -m unittest discover -s tests -p test_observation_v5.py -v
 ```
 
@@ -89,12 +95,12 @@ Use an explicit JSON file to branch into a new output directory:
 ```
 
 ```powershell
-python run_train.py --resume <source-checkpoint.pt> --steps 125000 --output <new-run-directory> --branch-opponents <opponents.json> --device cuda --search-backend native
+python -m rl.run_train --resume <source-checkpoint.pt> --steps 125000 --output <new-run-directory> --branch-opponents <opponents.json> --device cuda --search-backend native
 ```
 
 The control JSON has `probability: 0` and `models: []`. This explicit option requires a heuristic-only source and rejects overwriting its run. Frozen pool weights, active opponent, version, selection RNG and usage counts are stored in the full checkpoint. Normal resumption of a branch requires only `--resume`, `--output` and the desired total step count; omit `--branch-opponents` and do not reconfigure its opponent mixture. `opponent_usage.json` reports selected matches; TensorBoard separates each frozen opponent from heuristic styles.
 
-`python -m scripts.run_opponent_pilot --output <new-experiment-directory>` orchestrates both runs sequentially and saves weights every 5k steps. It preserves the inherited 25k-step training-validation interval. Afterwards, it evaluates baseline V4 final and both final branch weights against all three heuristics and all four frozen models, across three profiles and seeds 60000-60002, capped at 500 pieces. CNN matches swap seats at equal placement speed. The panel has 99 games per candidate (297 total), including 27 heuristic games and 72 CNN games. These seeds become inspected experiment data. This is a single continuation pilot, not evidence about variation across independently trained models.
+`python -m rl.experiments.run_opponent_pilot --output <new-experiment-directory>` orchestrates both runs sequentially and saves weights every 5k steps. It preserves the inherited 25k-step training-validation interval. Afterwards, it evaluates baseline V4 final and both final branch weights against all three heuristics and all four frozen models, across three profiles and seeds 60000-60002, capped at 500 pieces. CNN matches swap seats at equal placement speed. The panel has 99 games per candidate (297 total), including 27 heuristic games and 72 CNN games. These seeds become inspected experiment data. This is a single continuation pilot, not evidence about variation across independently trained models.
 
 Progress and errors are in the experiment's `status.json`, `<control|mixed>/stdout.log`, `stderr.log` and TensorBoard event files. `experiment.json` records the protocol and source hashes. Run TensorBoard with `python -m tensorboard.main --logdir <experiment-directory> --port 6009`. If interrupted, each branch's `checkpoint_latest.pt` supports ordinary resumption; do not rerun the supervisor over an existing experiment. The preserved repertoire and source training run remain untouched.
 
@@ -105,7 +111,7 @@ The completed opponent pilot showed regression after continued training. Its mix
 V6 starts from original V4's full 100k state and continues to 125k with the same 25% frozen pool and selection seed 61042. Adam's learning rate changes from 1e-4 to 3e-5; accumulated moments, replay, target network, RNGs, exploration, architecture, rewards and teacher/recovery controls are retained. The completed 1e-4 mixed branch is the reference, so it is not retrained. The experiment name V6 does not indicate a new observation format: its CNN still uses format 4.
 
 ```powershell
-python -m scripts.run_opponent_pilot --v6 --output logs/cnn-v6-low-lr-20261201
+python -m rl.experiments.run_opponent_pilot --v6 --output logs/cnn-v6-low-lr-20261201
 ```
 
 Use a new output directory; do not rerun this supervisor over an existing experiment. Its `branch.json` contains the opponent settings plus `learning_rate: 0.00003`, `eval_every: 5000` and `save_best_checkpoint: true`. `--branch-config` and `--branch-opponents` are aliases for this explicit resume experiment mechanism. Unknown settings are rejected. Ordinary resume restores the saved optimizer learning rate and validation controls.
@@ -121,7 +127,7 @@ python -m tensorboard.main --logdir logs/cnn-v6-low-lr-20261201/training --port 
 Get-Content logs/cnn-v6-low-lr-20261201/training/stdout.log -Tail 10 -Wait
 ```
 
-To resume an interrupted training stage, use `run_train.py --resume <training/checkpoint_latest.pt> --output <training-directory> --steps 125000 --device cuda --search-backend native`; do not pass the branch JSON again. The supervisor does not automatically resume its subsequent confirmation stages after interruption. Best-state resumption similarly accepts `checkpoint_best.pt` and should use a separate output directory to preserve the completed experiment.
+To resume an interrupted training stage, use `rl/run_train.py --resume <training/checkpoint_latest.pt> --output <training-directory> --steps 125000 --device cuda --search-backend native`; do not pass the branch JSON again. The supervisor does not automatically resume its subsequent confirmation stages after interruption. Best-state resumption similarly accepts `checkpoint_best.pt` and should use a separate output directory to preserve the completed experiment.
 
 ### V6 results and decision drift
 
@@ -148,7 +154,7 @@ Detailed traces, cloned positions, paired results, replay statistics and figures
 The follow-up tests whether keeping old experience helps preserve useful behavior during continuation. It starts from original V4's full 100k checkpoint and stops at 110k. Learning rate remains 1e-4, matching the completed mixed-opponent control; the fixed opponent mixture remains 25%. The CNN, reward, optimizer moments, target network, initial match, exploration and teacher/recovery controls are unchanged.
 
 ```powershell
-python -m scripts.run_opponent_pilot --retention --output logs/replay-retention-20261201
+python -m rl.experiments.run_opponent_pilot --retention --output logs/replay-retention-20261201
 ```
 
 The explicit branch JSON adds `replay_retention_fraction: 0.2`, `eval_every: 5000` and `save_best_checkpoint: true`. Each replay draw independently chooses the retained bank with probability 20% and the rolling buffer with probability 80%; individual batches need not have exactly that ratio. The retained bank holds the 10k source transitions. The separate 10k rolling buffer starts with the same experience and is overwritten normally, so source experience initially appears in both pools. At 110k, the rolling buffer contains only the new continuation's transitions. This adds storage for up to 10k extra transitions, not extra optimizer updates or a larger batch.
@@ -164,14 +170,14 @@ python -m tensorboard.main --logdir logs/replay-retention-20261201/training --po
 Get-Content logs/replay-retention-20261201/training/stdout.log -Tail 10 -Wait
 ```
 
-Use `status.json` for the active training/evaluation stage. If training is interrupted, resume `training/checkpoint_latest.pt` to total step 110000 with `run_train.py`; do not rerun the supervisor over the existing experiment directory. Its evaluation stages require separate continuation after an interrupted supervisor.
+Use `status.json` for the active training/evaluation stage. If training is interrupted, resume `training/checkpoint_latest.pt` to total step 110000 with `rl/run_train.py`; do not rerun the supervisor over the existing experiment directory. Its evaluation stages require separate continuation after an interrupted supervisor.
 
 ## Search-guided experiment pair
 
 The user authorized two experiments aimed at improving decisions: distill short local-search choices into original V4, then continue that same student for 5k RL placements. These are experiments, not a demonstrated improvement or explicit named-tactic instruction.
 
 ```powershell
-python -m scripts.run_search_experiments --output logs/search-guided-20261202
+python -m curriculum.distillation.run_search_experiments --output logs/search-guided-20261202
 Get-Content logs/search-guided-20261202/stdout.log -Tail 10 -Wait
 ```
 
@@ -190,7 +196,7 @@ The completed panel gave original V4 55 wins/40 losses/4 caps, distilled final47
 The bounded PBT experiment begins from the preserved PPO100k full-state checkpoint and creates six branches: two independent seeds for each of the previously tested learning rates (`1e-4`, `3e-5`, `1e-5`). Each receives40k additional placements, to a total of140k. Only learning rate is mutated. PPO architecture, reward, rollout/KL controls, opponent mix and Adam moments on exploitation remain unchanged.
 
 ```powershell
-python -m scripts.run_ppo_pbt --output logs/ppo-pbt-new
+python -m rl.pbt.run_ppo_pbt --output logs/ppo-pbt-new
 ```
 
 Training and evaluation are sequential to avoid GPU contention. Every10k placements, each candidate is evaluated on the same18 heuristic games: two seeds, three rules profiles, three heuristic styles, cap300. The top half is protected; a bottom-half member is replaced only if another candidate has at least three more wins and at least three fewer losses on that matched panel. This operational gate is not a significance test, and repeated selection on the same cases can overfit. Exploitation copies the donor's policy and Adam state, preserves the recipient's RNG streams, and mutates the learning rate to one of the other tested values. Source checkpoints are not overwritten.
@@ -199,19 +205,19 @@ The best selection-panel candidate is preserved, then compared with the PPO100k 
 
 ## Linear-Q learning and PBT
 
-The five-feature CEM policy only ranks immediate placement summaries. `tetris_ai.linear_q` is a separate learner that estimates candidate values with one-step Double DQN, prioritized replay, and a frozen target model. It stores only five normalized placement features per candidate and excludes opponent-only summaries. It does not change `run_train.py`, CNN checkpoints, or heuristic presets.
+The five-feature CEM policy only ranks immediate placement summaries. `tetris_ai.linear_q` is a separate learner that estimates candidate values with one-step Double DQN, prioritized replay, and a frozen target model. It stores only five normalized placement features per candidate and excludes opponent-only summaries. It does not change `rl/run_train.py`, CNN checkpoints, or heuristic presets.
 
 The bounded CPU calibration tries three learning rates from the balanced initial policy on three matched seeds. It checks finite updates and reports losses and coefficient changes; it is optimizer smoke evidence, not a strength result:
 
 ```powershell
-python -m scripts.calibrate_linear_q --output logs/linear-q-calibration-new
+python -m rl.experiments.calibrate_linear_q --output logs/linear-q-calibration-new
 python -B -m unittest discover -s tests -p "test_linear_q*.py" -v
 ```
 
 The authorized PBT run starts six learners from the balanced, aggressive, and defensive heuristic weights. It trains two 5,000-placement rounds (60,000 placements total), using the calibrated rates `1e-4`, `3e-4`, and `1e-3` and a ranked 3/2/1 branching allocation. Training uses equal-speed multiplayer, mixed rules and heuristic opponents, a 25% frozen-CNN opponent mix, and otherwise fixed learning controls. Recovery shaping/starts and teacher moves are disabled. Use a new output directory:
 
 ```powershell
-python -m scripts.run_linear_q_pbt --output logs/linear-q-pbt-new
+python -m rl.pbt.run_linear_q_pbt --output logs/linear-q-pbt-new
 ```
 
 Each source and candidate is selected on the same 33-game panel (three profiles, three heuristics, four frozen CNNs, cap300). Wins, losses, and caps are reported separately; selection ranks wins, then fewer losses, then attack per piece. The selected candidate is compared against the CEM policy and balanced heuristic on a separate 180-game-per-policy panel with three heuristics, seven tournament CNNs, three profiles, seat swaps, and cap500. This is one bounded PBT population, not a replicated strength claim. Inspect `status.json`, `protocol.json`, per-round summaries, and final comparison artifacts; preserve the output and all source model files.

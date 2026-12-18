@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import torch
-from run_train import train,parser
+from rl.run_train import train,parser
 from tetris_ai.curriculum import apply_schedule,validate_schedule
 from tetris_ai.multiplayer import BattleMatch
 

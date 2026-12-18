@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 import torch
-from scripts.test_ensemble_play import Ensemble, rank_scores
+from evaluation.test_ensemble_play import Ensemble, rank_scores
 
 
 class Scores(torch.nn.Module):

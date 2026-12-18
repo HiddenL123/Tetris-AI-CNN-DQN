@@ -65,7 +65,7 @@ class DDQNAgent(DQNAgent):
             targets[torch.as_tensor(rows, device=self.device)] += self.discount * bootstrap
         return targets.unsqueeze(1)
 
-    def train(self, batch_size=32):
+    def train(self, batch_size=32, *, auxiliary_loss=None):
         if len(self.memory) < max(self.replay_start_size, batch_size):
             return 0., 0.
         batch, indices, weights = self.memory.sample(batch_size)
@@ -78,7 +78,8 @@ class DDQNAgent(DQNAgent):
         loss = (weights.to(self.device) * torch.nn.functional.smooth_l1_loss(
             predictions, targets, reduction="none")).mean()
         self.model.optimizer.zero_grad()
-        loss.backward()
+        objective = loss if auxiliary_loss is None else loss + auxiliary_loss
+        objective.backward()
         torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.)
         self.model.optimizer.step()
         self.memory.update_priorities(indices, errors.cpu().numpy())

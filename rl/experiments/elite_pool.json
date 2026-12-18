@@ -1,0 +1,47 @@
+{
+  "cnns": [
+    {
+      "name": "recovery_40000",
+      "path": "logs/dqn-recovery-12500-run02/model_step40000.pth",
+      "sha256": "4ee19e39d857ad5e3198f437252f6d3e493fd6300cc9662812890838983749a2",
+      "probability": 0.15
+    },
+    {
+      "name": "recovery_45000",
+      "path": "logs/dqn-recovery-12500-run02/model_step45000.pth",
+      "sha256": "e5a30f7c23547fcbbee27d8bc261cdb8d7b00eba9770b0912bc6eb2a579595ed",
+      "probability": 0.2
+    },
+    {
+      "name": "recovery_50000",
+      "path": "logs/dqn-recovery-12500-run02/model_step50000.pth",
+      "sha256": "b4147dbd51ed2b24b2aa062da834a4c6fd0387b7dfc0e2dab5f39d58b6a09156",
+      "probability": 0.2
+    },
+    {
+      "name": "s1_round_20000",
+      "path": "best_models/s1_round_20000/model.pth",
+      "sha256": "6baf366d72e283c2e9ab33f4ead897be4bd0ff5a4e1a7850d55467953a727d36",
+      "probability": 0.15
+    },
+    {
+      "name": "s1_round_5000",
+      "path": "best_models/s1_round_5000/model.pth",
+      "sha256": "35afa0bc441a9674ef9646e8b005dc8227d4a7bddcea5ff948cf5570c21a842e",
+      "probability": 0.1
+    },
+    {
+      "name": "s1_round_10000",
+      "path": "best_models/s1_round_10000/model.pth",
+      "sha256": "1301645db5695eaa8dccb2256049c7a5fdb3faf40fd315dccdff792177208e3c",
+      "probability": 0.1
+    },
+    {
+      "name": "pilot_primary_10k_residual",
+      "path": "best_models/pilot_primary_10k_residual/model.pth",
+      "sha256": "afbbd76ae27fb1209e0d8451a7e282c78f882795dc39b8cddee42272ac078c94",
+      "probability": 0.05
+    }
+  ],
+  "heuristic_probability": 0.05
+}

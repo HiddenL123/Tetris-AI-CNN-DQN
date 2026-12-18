@@ -1,13 +1,15 @@
-import torch
+"""Compatibility entry point; implementation: tools.check_gpu."""
 
-# Check if CUDA (GPU) is available
-print(torch.version.cuda)        # Should print a CUDA version, e.g., '12.2'
-print(torch.backends.cudnn.enabled)  # Should be True
-print(torch.cuda.is_available())     # Should be True if GPU is accessible
-# Check which device PyTorch will use
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print(device)  # Outputs 'cuda' or 'cpu'
+# Support direct file execution as well as python -m from the repository root.
+if __package__ in (None, ""):
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import importlib as _importlib
+import runpy as _runpy
+import sys as _sys
 
-# Optional: see GPU name
-if torch.cuda.is_available():
-    print(torch.cuda.get_device_name(0))
+if __name__ == "__main__":
+    _runpy.run_module("tools.check_gpu", run_name="__main__", alter_sys=True)
+else:
+    _sys.modules[__name__] = _importlib.import_module("tools.check_gpu")

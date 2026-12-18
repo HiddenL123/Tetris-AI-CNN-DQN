@@ -50,18 +50,26 @@ def piece_in_box(image,rect,empty_allowed=False):
 
 def board_cells(image,rect):
     patch=crop(image,rect);height,width=patch.shape[:2]
-    cells=np.full((20,10),-1,dtype=np.int8)
-    for row in range(20):
-        for col in range(10):
-            # Sample cell interiors, avoiding grid lines and beveled edges.
-            y0,y1=int((row+.3)*height/20),int((row+.7)*height/20)
-            x0,x1=int((col+.3)*width/10),int((col+.7)*width/10)
-            labels=color_ids(patch[y0:y1,x0:x1]).ravel()
-            values,counts=np.unique(labels,return_counts=True);best=int(counts.argmax())
-            if values[best]==-2 or counts[best]<.8*len(labels):
-                raise DetectionError(f'Uncertain cell row {row+1}, column {col+1}; animation, ghost or unsupported skin')
-            cells[row,col]=values[best]
-    return cells
+    # Classify all cell interiors in one pass, preserving the 80% vote even
+    # when fractional cell sizes give adjacent cells different sample counts.
+    def samples(size,n):
+        starts=((np.arange(n)+.3)*size/n).astype(int)
+        ends=((np.arange(n)+.7)*size/n).astype(int)
+        if np.any(ends<=starts):raise DetectionError('Board calibration too small')
+        groups=np.repeat(np.arange(n),ends-starts)
+        indices=np.arange(len(groups))+(starts-np.cumsum(ends-starts)+(ends-starts))[groups]
+        return indices,groups
+    ys,rows=samples(height,20)
+    xs,cols=samples(width,10)
+    labels=color_ids(patch[np.ix_(ys,xs)])
+    ids=10*rows[:,None]+cols
+    votes=np.bincount((9*ids+labels+2).ravel(),minlength=1800).reshape(200,9)
+    cells=votes.argmax(1)-2
+    unclear=np.flatnonzero((cells==-2)|(votes.max(1)<.8*votes.sum(1)))
+    if len(unclear):
+        row,col=divmod(unclear[0],10)
+        raise DetectionError(f'Uncertain cell row {row+1}, column {col+1}; animation, ghost or unsupported skin')
+    return cells.reshape(20,10).astype(np.int8)
 
 
 @dataclass
@@ -147,6 +155,18 @@ def choose(env,model,device='cpu',allow_hold=True):
 
 def read_queue(image,config):
     return tuple(piece_in_box(image,box) for box in config['queue'])
+
+
+def same_landing(env,remaining,predicted):
+    """Replay from a measured lower row, including kicks and line clears."""
+    if not remaining or remaining[-1]!=' ':return False
+    trial=copy.deepcopy(env)
+    try:
+        trial.play_moves(None,mode='realistic',move_seq=remaining)
+    except RuntimeError:
+        return False
+    return (not trial.game_over and trial.board==predicted.board
+            and trial.combo==predicted.combo and trial.back_to_back==predicted.back_to_back)
 
 
 def reconcile_advance(image,config,previous,predicted=None):

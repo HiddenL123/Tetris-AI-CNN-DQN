@@ -1,13 +1,27 @@
-# Jstris visual prototype (Windows)
+# Jstris and TETR.IO solo panel (Windows)
 
-This adapter reads screen pixels and optionally sends keyboard taps. It does not access the game's JavaScript, network API, hidden rows or opponent board. Real-client compatibility has not yet been verified: synthetic detector tests do not establish successful Jstris play.
+This adapter reads screen pixels and optionally sends keyboard taps. It does not access the game's JavaScript, network API, hidden rows or opponent board. Both game profiles require live verification.
+
+## Control panel
+
+```powershell
+python -m tools.jstris_visual --gui
+```
+
+Choose Jstris or TETR.IO and a trusted model. Calibrate each game separately. The panel uses `logs/jstris-calibration.json` or `logs/tetrio-calibration.json`. Legacy calibration files belong to Jstris. The foreground title must start with the selected game name. The game must stay unobstructed and focused. The panel can sit behind it.
+
+Choose **Inspect**, wait for the F8 prompt, then focus a fresh solo game and press F8. For up to three seconds the panel follows the current piece without sending keys. Check the hold, queue and colored piece against the game. Gray cells show the verified stack. The measured rows per second include time spent resting on the stack and can vary with the capture interval. A queue change ends the sample. The command-line equivalent for TETR.IO is `python -m tools.jstris_visual --client tetrio --inspect --track-seconds 3`. Add `--client tetrio` to the other examples for that profile.
+
+For a permitted solo test, set a small piece limit, choose **Arm playback**, confirm and press F8 in a new empty game. Stop with F9, Escape or **Stop**. Each run needs fresh arming. The panel uses the same key bindings and restrictions as the CLI. Public matches are unsupported.
+
+The adapter positions the piece early and watches for falls and automatic locks while waiting for the drop deadline. On a vertical change it simulates the remaining inputs from the measured row. It keeps them only when the legal replay matches the expected board, combo and back-to-back state. Otherwise it asks the model for a new route. The adapter holds input on uncertain frames and retries up to four times during movement. Repeated uncertainty stops playback. The session log records measured fall rows during execution and how often the model replanned.
 
 Use a fresh, empty **solo practice** game at low/starting gravity, standard solid guideline colors, ghost disabled and exactly five visible previews. Zero gravity is no longer required. No incoming garbage. Keep the browser on the primary monitor at a fixed size/zoom. A private/solo mode does not itself establish permission for automation; use a permitted testing setup. This adapter has no account or leaderboard management.
 
 ## Calibrate
 
 ```powershell
-python -m scripts.jstris_visual --calibrate
+python -m tools.jstris_visual --calibrate
 ```
 
 Within five seconds focus the Jstris browser tab. The tool captures a still screenshot and opens selection windows. Drag rectangles for:
@@ -23,7 +37,7 @@ A faint grid appears **inside the rectangle you are dragging**, and resizes with
 ## Inspect without sending keys
 
 ```powershell
-python -m scripts.jstris_visual --inspect
+python -m tools.jstris_visual --inspect
 ```
 
 Focus the fresh Jstris game and press **F8**. This reports the detected current piece, hold, five previews, spawn origin and suggested movement. Screenshots, grid overlay and detected JSON appear in a new `logs/jstris-visual-*` directory. Check the overlay matches every cell and that reported pieces match the screen before enabling play. IDs are `0=I,1=T,2=L,3=J,4=Z,5=S,6=O`; `-1` means empty hold.
@@ -35,7 +49,7 @@ If the first active piece is entirely hidden, identification is impossible from 
 Match the game's bindings to **Left/Right arrows, Up = clockwise, Z = counterclockwise, C = hold, Space = hard drop**. Bindings and tap/gap durations are editable in the calibration JSON. Key repeat must not produce repeated moves during a45ms tap. Never hold other keys during playback.
 
 ```powershell
-python -m scripts.jstris_visual --play --max-pieces 5
+python -m tools.jstris_visual --play --max-pieces 5
 ```
 
 Focus Jstris and press **F8** to start. **F9 or Escape** stops playback; changing window focus/tab title, moving/resizing the window, a detection error or a board/queue mismatch also stops it. Each key is released even on interruption. The adapter never clicks or changes window focus. The first test is deliberately five placements. Once verified, use `--max-pieces 50` on a fresh empty game.

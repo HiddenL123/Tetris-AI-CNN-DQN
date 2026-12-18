@@ -1,0 +1,28 @@
+{
+  "status": "complete",
+  "protocol": "multiplayer-equal-pps-v1",
+  "seed": 119000,
+  "seeds": 5,
+  "cap": 1000,
+  "completed": 396,
+  "scheduled": 396,
+  "models": [
+    "s1_round_10000",
+    "s1_round_20000",
+    "s1_round_5000",
+    "pilot_primary_10k_residual",
+    "combined_prune25_55k_20261208",
+    "pilot_primary_10k_classic"
+  ],
+  "pair": [
+    "combined_prune25_55k_20261208",
+    "pilot_primary_10k_classic"
+  ],
+  "last_game": {
+    "first": "9b9d5a96d79d43c1a994f898ee65c7ab98c692fccbe7d4fccce28ece59177046",
+    "second": "8e3edbd3b9d22f797f7d7b51a1074ff43c2a70b46ff044dc316a18cb10324256",
+    "profile": "pressure",
+    "seed": 119004,
+    "outcome": "win"
+  }
+}

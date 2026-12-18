@@ -59,6 +59,10 @@ class VersusBoard(AdvEnv):
             placed = self._add_piece_to_board(self._get_rotated_piece(self.current_rotation),self.current_pos)
             spin = self.check_t_spin(placed,self.current_pos,self.current_rotation,self.current_piece,self.last_move)
             lines,attack,_ = self._clear_lines(placed)
+            if hasattr(self,'garbage_origin'):
+                kept = [tag for row,tag in zip(placed,self.garbage_origin) if not all(row)]
+                self.last_excavated = sum(self.garbage_origin)-sum(kept)
+                self.garbage_origin = [False]*lines+kept
             b2b = self.back_to_back
         result = super()._new_round(piece_fall,scoring)
         if piece_fall:
@@ -169,6 +173,9 @@ class VersusBoard(AdvEnv):
                         self.game_over = True
                     self.board.pop(0)
                     self.board.append([int(x!=hole) for x in range(10)])
+                    if hasattr(self,'garbage_origin'):
+                        self.garbage_origin.pop(0)
+                        self.garbage_origin.append(True)
                 self.last_received += count
             self.pending = [p for p in self.pending if p.lines]
         self.received += self.last_received
@@ -285,6 +292,11 @@ class BattleMatch:
                 enemy_action,(_,seq)=entries[int(np.argmax(values))]
             self.enemy.play_moves(enemy_action,move_seq=seq)
             self.player.enqueue(self.enemy.resolve_garbage(self.rng))
+            if hasattr(self,'exposure_counts'):
+                self.exposure_counts['opponent_placements'] += 1
+                self.exposure_counts['cnn_decisions' if opponent_model is not None else 'heuristic_decisions'] += 1
+                self.exposure_counts['opponent_generated'] += self.enemy.last_attack
+                self.exposure_counts['opponent_sent'] += self.enemy.last_sent
         if self.player.game_over and self.enemy.game_over:
             self.outcome="draw"
         elif self.player.game_over:

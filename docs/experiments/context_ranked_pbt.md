@@ -9,13 +9,13 @@ Initial and subsequent allocation is3/2/1 from the current top3, with rates3e-6/
 Selection uses115000,33 games,cap300. Confirmation uses115100–115101,78games per distinct source/final archived candidate,cap500. All sources and top3 are preserved; final candidates are added to `best_models` without replacing earlier champions. This remains a selected single population, not replicated architecture evidence.
 
 ```powershell
-python -u -m scripts.run_context_ranked_pbt --continue-200k --output logs/context-ranked-pbt-200k-20261207
+python -u -m rl.pbt.run_context_ranked_pbt --continue-200k --output logs/context-ranked-pbt-200k-20261207
 python -m tensorboard.main --logdir logs/context-ranked-pbt-200k-20261207/charts --port 6007
 ```
 
 Preflight checks include real source weight/full-state correspondence, architecture/opponent/control compatibility,13 targeted regression tests, and a12-placement CUDA branch smoke from the actual180k source. Cleanup preserves archived models and results; old models actively open in viewers are excluded. See status, per-stage logs, round summaries and final summary in the new output directory.
 
-User authorized continuation of the standalone mask+cross-attention model through ranked PBT. `scripts/run_context_ranked_pbt.py` starts from the full150k state in `logs/context-spatial-continue150k-20261206/training/`; the original is also protected in `best_models/context_spatial_150k_source/`.
+User authorized continuation of the standalone mask+cross-attention model through ranked PBT. `rl/pbt/run_context_ranked_pbt.py` starts from the full150k state in `logs/context-spatial-continue150k-20261206/training/`; the original is also protected in `best_models/context_spatial_150k_source/`.
 
 Six learners start with identical online/target weights, Adam moments and replay, but independent seeds113201–113206. Two learners each use3e-6,1e-5,3e-5. Initial matches/random streams reset intentionally for diversity; this is a full-learning-state branch, not an exact continuation of the same live game. Epsilon stays.05, equivalent to the original schedule after100k. Observation/architecture/reward/replay controls are preserved.
 
@@ -26,7 +26,7 @@ Training changes from heuristic-only to the established mixture:75% mixed heuris
 Selection:33 games, seed112000,cap300,three profiles,three heuristics plus four CNNs with swapped CNN seats. Confirmation:78 games per distinct source/final archived candidate,112100–112101,cap500,addsV5-final. These seeds become inspected once used. Report W/L/caps and wins/(wins+losses); small panels and one population do not establish a general PBT or architecture effect. Lower learning rates and opponent mixture also change, so this is not an isolated copying ablation.
 
 ```powershell
-python -u -m scripts.run_context_ranked_pbt --output logs/context-ranked-pbt-20261206
+python -u -m rl.pbt.run_context_ranked_pbt --output logs/context-ranked-pbt-20261206
 python -m tensorboard.main --logdir logs/context-ranked-pbt-20261206/charts --port 6007
 ```
 

@@ -60,7 +60,7 @@ def audited_copy(recipient, donor, rate, step, seed=None):
 
 def warm_start(weights, config, opponents, seed, rate):
     """Weights-only restart: no historical replay, Adam moments or target lag implied."""
-    from run_train import parser
+    from rl.run_train import parser
     from .ddqn_agent import DDQNAgent
     from .model import build_model,checkpoint_model_config
     from .multiplayer import BattleMatch

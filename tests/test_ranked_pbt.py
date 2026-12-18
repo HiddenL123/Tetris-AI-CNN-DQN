@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import numpy as np
 import torch
-from run_train import train,parser,save_checkpoint,save_weights
+from rl.run_train import train,parser,save_checkpoint,save_weights
 from tetris_ai.model import MultiplayerCNN
 from tetris_ai.ranked_pbt import warm_start,audited_copy,allocation,RATES
 

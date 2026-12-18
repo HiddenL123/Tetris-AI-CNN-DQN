@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 import torch
-from run_train import parser, save_weights, train
+from rl.run_train import parser, save_weights, train
 from tetris_ai.ddqn_agent import DDQNAgent
 from tetris_ai.frozen_opponents import FrozenOpponents
 from tetris_ai.model import MultiplayerCNN
@@ -139,10 +139,11 @@ class FrozenOpponentTests(unittest.TestCase):
             def run(name,steps,source=None,branch=False,outcomes=None):
                 args=['--steps',str(steps),'--output',str(root/name),'--device','cpu','--threads','1',
                       '--memory','8','--warmup','2','--batch-size','2','--train-every','1',
-                      '--max-pieces','1','--self-play-every','0','--self-play-probability','0','--eval-every','4']
+                      '--max-pieces','1','--self-play-every','0','--self-play-probability','0','--eval-every','4',
+                      '--eval-opponent','balanced']  # This fixture mocks the legacy heuristic evaluator.
                 if source:args+=['--resume',str(root/source)]
                 if branch:args+=['--branch-config',str(config)]
-                with contextlib.redirect_stdout(io.StringIO()), patch('run_train.evaluate_model',
+                with contextlib.redirect_stdout(io.StringIO()), patch('rl.run_train.evaluate_model',
                         side_effect=[result(o) for o in (outcomes or [])]):
                     train(parser().parse_args(args))
                 return torch.load(root/name/'checkpoint_latest.pt',map_location='cpu',weights_only=False)
@@ -189,7 +190,7 @@ class FrozenOpponentTests(unittest.TestCase):
                         '--self-play-probability', '0', '--eval-every', '0']
                 if source:
                     args += ['--resume', str(root/source/'checkpoint_latest.pt')]
-                with contextlib.redirect_stdout(io.StringIO()), patch('run_train.DDQNAgent', near_boundary_agent):
+                with contextlib.redirect_stdout(io.StringIO()), patch('rl.run_train.DDQNAgent', near_boundary_agent):
                     train(parser().parse_args(args))
                 return torch.load(root/name/'checkpoint_latest.pt', map_location='cpu', weights_only=False)
 

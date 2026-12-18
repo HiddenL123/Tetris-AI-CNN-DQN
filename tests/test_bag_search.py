@@ -18,6 +18,22 @@ class Evaluator:
 
 
 class BagSearchTests(unittest.TestCase):
+    def test_cached_and_batched_planning_match_fixed_evaluator(self):
+        board=VersusBoard(seed=31,recovery_weight=1.)
+        board.enqueue(2)
+        tracker=PublicBagTracker(board.current_piece,board.queue)
+        entries=list(board.get_next_states().items())
+        def plan(**options):
+            return choose(board,entries,Evaluator(),tracker,depth=3,width=2,root_width=3,
+                          scenarios=2,seed=17,**options)
+        original=plan()
+        self.assertEqual(original,plan(reuse=True))
+        self.assertEqual(original,plan(batch_size=64))
+        i,info=plan(greedy_mix=1.)
+        self.assertEqual(i,info['baseline'])
+        with self.assertRaises(ValueError):
+            plan(batch_size=-1)
+
     def test_mask_only_opponent_features_and_ignore_opponent_changes(self):
         board=VersusBoard(seed=4,recovery_weight=1.)
         board.enqueue(3)

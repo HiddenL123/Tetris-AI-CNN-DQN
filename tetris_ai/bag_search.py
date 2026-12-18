@@ -62,71 +62,108 @@ def sampled_board(board,tracker,count,seed):
     return result
 
 
-def choose(board,entries,model,tracker,device='cpu',depth=7,width=2,root_width=3,scenarios=2,seed=0):
+def choose(board,entries,model,tracker,device='cpu',depth=7,width=2,root_width=3,scenarios=2,seed=0,*,batch_size=0,
+           attack_scale=1.,leaf_scale=1.,greedy_mix=0.,hole_cost=0.,reuse=False):
+    """Optional inference variants. Reuse is scoped to a single decision and frozen policy."""
     if getattr(model,'algorithm',None)=='ppo':
         raise ValueError('PPO policy logits are not Q-values; PPO search integration is not implemented')
     if not 1<=depth<=14 or min(width,root_width,scenarios)<1:
         raise ValueError('Depth must be1..14 and widths/scenarios positive')
+    if batch_size<0 or not 0<=greedy_mix<=1 or min(attack_scale,leaf_scale,hole_cost)<0:
+        raise ValueError('Invalid search options')
     if tracker.queue!=list(board.queue):raise ValueError('Public tracker is stale')
-    predict=lambda es:np.asarray(model.batch_predict(blind_states([v[0] for _,v in es]),device))
+    cache = {}
+    def predict(es):
+        states = blind_states([v[0] for _,v in es])
+        if not reuse:
+            return np.asarray(model.batch_predict(states,device))
+        # Compare the complete ordered input, including queue, hold, rule and action features.
+        key = tuple(np.asarray(part,dtype=np.float32).tobytes() for part in zip(*states))
+        if key not in cache:
+            cache[key] = np.asarray(model.batch_predict(states,device))
+        return cache[key]
     root_values=predict(entries)
     roots=np.argsort(-root_values,kind='stable')[:root_width]
-    totals=[]
-    expanded=0
+    # Per-root beams stay independent. Only the network calls share a batch.
+    beams = {}
+    finished = {}
+    expanded = 0
     for root_index in roots:
-        sample_scores=[]
         for scenario in range(scenarios):
-            scenario_seed=seed+scenario
-            sim=sampled_board(board,tracker,2*(depth+2)+7,scenario_seed)
-            beam=[(0.,sim,random.Random(scenario_seed+90000).getstate(),None,None)]
-            finished=[]
-            for turn in range(depth):
-                children=[]
-                for accumulated,parent,rng_state,cached_entries,cached_q in beam:
-                    if turn==0:
-                        candidates=[entries[int(root_index)]]
-                    else:
-                        candidates=cached_entries
-                        if not candidates:
-                            finished.append(accumulated-(.99**turn)*10)
-                            continue
-                        q=cached_q
-                        candidates=[candidates[i] for i in np.argsort(-q,kind='stable')[:width]]
-                    for action,(_,sequence) in candidates:
-                        child=copy.deepcopy(parent)
-                        rng=random.Random();rng.setstate(rng_state)
-                        try:
-                            child.play_moves(action,move_seq=sequence,mode='realistic')
-                        except RuntimeError:
-                            # Public-board simulation may differ from hidden-root legality.
-                            continue
-                        expanded+=1
-                        child.clock+=1/child.placement_rate
-                        child.resolve_garbage(rng)
-                        if child.observation_version==5:
-                            child.next_lock_clock=child.clock+1/child.placement_rate
-                        reward=min(1.,.05*child.last_sent+.025*child.last_cancelled)
-                        value=accumulated+(.99**turn)*(reward-10*child.game_over)
-                        if child.game_over:
-                            finished.append(value)
-                            continue
-                        future=list(child.get_next_states().items())
-                        if not future:
-                            finished.append(value-(.99**(turn+1))*10)
-                            continue
-                        q=predict(future)
-                        # Q includes the next action reward. Undo current potential
-                        # only once, then discount the leaf value after simulated rewards.
-                        potential=float(future[0][1][0][1][-1]) if model.observation_version>=4 else 0.
-                        score=value+(.99**(turn+1))*(float(q.max())+potential)
-                        children.append((score,value,child,rng.getstate(),future,q))
-                children.sort(key=lambda x:x[0],reverse=True)
-                if turn==depth-1:
-                    finished.extend(x[0] for x in children[:width])
-                beam=[(value,b,rng_state,future,q) for _,value,b,rng_state,future,q in children[:width]]
-                if not beam:break
-            sample_scores.append(max(finished,default=-10.))
-        totals.append(float(np.mean(sample_scores)))
+            key = (root_index, scenario)
+            scenario_seed = seed + scenario
+            sim = sampled_board(board, tracker, 2*(depth+2)+7, scenario_seed)
+            beams[key] = [(0., sim, random.Random(scenario_seed+90000).getstate(), None, None)]
+            finished[key] = []
+    for turn in range(depth):
+        pending = []
+        children = {k: [] for k in beams}
+        for key, beam in beams.items():
+            root_index, _ = key
+            for accumulated,parent,rng_state,cached_entries,cached_q in beam:
+                if turn==0:
+                    candidates=[entries[int(root_index)]]
+                else:
+                    candidates=cached_entries
+                    if not candidates:
+                        finished[key].append(accumulated-(.99**turn)*10)
+                        continue
+                    q=cached_q
+                    candidates=[candidates[i] for i in np.argsort(-q,kind='stable')[:width]]
+                for action,(_,sequence) in candidates:
+                    child=copy.deepcopy(parent)
+                    rng=random.Random();rng.setstate(rng_state)
+                    try:
+                        child.play_moves(action,move_seq=sequence,mode='realistic')
+                    except RuntimeError:
+                        # Public-board simulation may differ from hidden-root legality.
+                        continue
+                    expanded+=1
+                    child.clock+=1/child.placement_rate
+                    child.resolve_garbage(rng)
+                    if child.observation_version==5:
+                        child.next_lock_clock=child.clock+1/child.placement_rate
+                    reward=min(1.,.05*child.last_sent+.025*child.last_cancelled)
+                    value=accumulated+(.99**turn)*(attack_scale*reward-10*child.game_over)
+                    if child.game_over:
+                        finished[key].append(value)
+                        continue
+                    future=list(child.get_next_states().items())
+                    if not future:
+                        finished[key].append(value-(.99**(turn+1))*10)
+                        continue
+                    pending.append((key, value, child, rng.getstate(), future))
+        if not pending:
+            break
+        if batch_size:
+            flat = [entry for *_, future in pending for entry in future]
+            values = np.concatenate([predict(flat[i:i+batch_size]) for i in range(0,len(flat),batch_size)])
+            offset = 0
+        for key, value, child, state, future in pending:
+            if batch_size:
+                q = values[offset:offset+len(future)]
+                offset += len(future)
+            else:
+                q = predict(future)
+            # Undo the current potential once before discounting the leaf.
+            potential = float(future[0][1][0][1][-1]) if model.observation_version>=4 else 0.
+            leaf = leaf_scale * (float(q.max()) + potential)
+            if hole_cost:
+                from .learning import board_health
+                leaf -= hole_cost * board_health(child.board[child.hidden_rows:])['holes']
+            score = value + (.99**(turn+1))*leaf
+            children[key].append((score,value,child,state,future,q))
+        beams = {}
+        for key, group in children.items():
+            best = sorted(group,key=lambda x:x[0],reverse=True)[:width]
+            if turn==depth-1:
+                finished[key].extend(row[0] for row in best)
+            elif best:
+                beams[key] = [row[1:] for row in best]
+    totals = []
+    for root in roots:
+        scores = [max(finished[root,i],default=-10.) for i in range(scenarios)]
+        totals.append((1-greedy_mix)*float(np.mean(scores)) + greedy_mix*float(root_values[root]))
     if not totals:raise ValueError('No legal root candidates')
     selected=int(roots[int(np.argmax(totals))])
     return selected,dict(baseline=int(root_values.argmax()),roots=[int(i) for i in roots],

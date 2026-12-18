@@ -2,7 +2,7 @@
 
 ## Full standalone follow-up — 2026-12-06
 
-After confirmation did not establish a residual advantage, the user requested the full standalone architecture. `scripts.run_context_standalone` trains the supplied mask+cross-attention configuration from scratch to100k, then a matched classic-onehot scratch control to100k, sequentially and subject to storage checks. It uses `mask_cross.json`: width64/compression16, bounded FiLM, self-attention and auxiliary losses off. No frozen champion underlies the standalone model. The comparison tests the combined architectural changes, not their individual effects. The prior residual's improvement on one source did not prove an architecture effect.
+After confirmation did not establish a residual advantage, the user requested the full standalone architecture. `rl.experiments.run_context_standalone` trains the supplied mask+cross-attention configuration from scratch to100k, then a matched classic-onehot scratch control to100k, sequentially and subject to storage checks. It uses `mask_cross.json`: width64/compression16, bounded FiLM, self-attention and auxiliary losses off. No frozen champion underlies the standalone model. The comparison tests the combined architectural changes, not their individual effects. The prior residual's improvement on one source did not prove an architecture effect.
 
 Both arms use seed109100, LR1e-4, standard exploration, replay10k/warmup2k/batch32/train-every4, original teacher/recovery/rewards, mixed heuristic opponents/rules and no frozen self-play. This differs from the mature-policy pilot; the matched scratch control is the relevant architecture reference. Validate every10k on15 balanced-heuristic/profile games at109000–109004,cap300. Evaluate final and distinct validation-best weights on117 games each,110000–110002,cap500,3heuristics+5frozenCNNs/swappedCNNseats. A single training seed is not replicated causal evidence.
 
@@ -12,7 +12,7 @@ Check `logs/context-spatial-full-20261206/status.json`, per-stage logs, `summary
 python -m tensorboard.main --logdir logs/context-spatial-full-20261206/charts --port 6007
 ```
 
-Integration and bounded verification are complete. The user subsequently authorized training after testing; `scripts/run_context_pilot.py` implements the first four-arm pilot below. Check `logs/context-spatial-pilot-20261205/status.json` for live state. The supplied `tetris_v2/` directory remains an untouched standalone reference; production code lives in `tetris_ai/context_spatial.py`. These are architecture names, not observation-version changes:
+Integration and bounded verification are complete. The user subsequently authorized training after testing; `rl/experiments/run_context_pilot.py` implements the first four-arm pilot below. Check `logs/context-spatial-pilot-20261205/status.json` for live state. The supplied `tetris_v2/` directory remains an untouched standalone reference; production code lives in `tetris_ai/context_spatial.py`. These are architecture names, not observation-version changes:
 
 - `context_spatial_v2`: independent contextual spatial CNN.
 - `champion_residual_v2`: actual repository `classic_onehot` champion, frozen in evaluation mode, plus a zero-output trainable contextual CNN.
@@ -23,9 +23,9 @@ The residual initially produces exactly the champion's Q values. Freezing the ch
 
 `tetris_ai/context_spatial.py` implements configurable width/compression, onehot/flat/mask/hybrid encoding, cross/self attention, bounded FiLM and optional raw auxiliary outputs. Engine geometry supplies canonical masks. Unknown previews and empty hold have separate flags. The external-geometry interface does not add arbitrary-piece gameplay to the engine; residual champions still require standard IDs.
 
-`tetris_ai/model.py` provides a factory and strict configuration metadata. `run_train.py` saves/reconstructs architecture configuration, handles weights-only initialization separately from full resume, and reconstructs dynamic opponents. `tetris_ai/ddqn_agent.py` binds the optimizer to trainable parameters after device placement and guards the `[B,1]` loss/importance-weight shapes. `tetris_ai/frozen_opponents.py`, `dqn_pbt.py` and `ranked_pbt.py` support the new configurations; copying between different architectures/configurations is rejected. Existing PBT supervisor defaults still select their original models: they do not automatically run a V2 population.
+`tetris_ai/model.py` provides a factory and strict configuration metadata. `rl/run_train.py` saves/reconstructs architecture configuration, handles weights-only initialization separately from full resume, and reconstructs dynamic opponents. `tetris_ai/ddqn_agent.py` binds the optimizer to trainable parameters after device placement and guards the `[B,1]` loss/importance-weight shapes. `tetris_ai/frozen_opponents.py`, `dqn_pbt.py` and `ranked_pbt.py` support the new configurations; copying between different architectures/configurations is rejected. Existing PBT supervisor defaults still select their original models: they do not automatically run a V2 population.
 
-`scripts/migrate_context_spatial.py` creates protected weights-only migrations with source/code hashes. `scripts/verify_context_spatial.py` checks real champions, candidates and smokes. `scripts/benchmark_context_spatial.py` benchmarks matched real replay. `tests/test_context_spatial.py` adds eight regression tests. This document, three JSON presets, README and AGENTS describe the opt-in workflow.
+`tools/migrate_context_spatial.py` creates protected weights-only migrations with source/code hashes. `tools/verify_context_spatial.py` checks real champions, candidates and smokes. `tools/benchmark_context_spatial.py` benchmarks matched real replay. `tests/test_context_spatial.py` adds eight regression tests. This document, three JSON presets, README and AGENTS describe the opt-in workflow.
 
 Legacy architectures and weights retain their loading path. The v4/v5 raw layouts, 20 visible rows, rewards, candidate generation, one-step Double DQN, rules and PPO are unchanged. These legacy champion observations include opponent summaries; this experiment is **not opponent blind**. Auxiliary heads are available for forward inspection, but no auxiliary losses or labels were added.
 
@@ -61,7 +61,7 @@ End-to-end 12-placement smoke throughput ranged from 8.49–17.48 placements/s f
 Run from the project root. Migration refuses to overwrite its destination:
 
 ```powershell
-python -m scripts.migrate_context_spatial logs/dqn-ranked-pbt-20261205/slot4/round_10000/model_step10000.pth logs/context-spatial-new/primary_residual.pth --model-config docs/experiments/context_spatial_v2/onehot.json --seed 42
+python -m tools.migrate_context_spatial logs/dqn-ranked-pbt-20261205/slot4/round_10000/model_step10000.pth logs/context-spatial-new/primary_residual.pth --model-config docs/experiments/context_spatial_v2/onehot.json --seed 42
 ```
 
 Already verified migrations are available under `logs/context-spatial-v2-integration-20261205/primary_10k/` and `secondary_5k/`, each containing `residual_onehot.pth`, `residual_mask.pth`, and `residual_mask_cross.pth`. They are **untrained corrections**, not improved champions.
@@ -69,8 +69,8 @@ Already verified migrations are available under `logs/context-spatial-v2-integra
 Example bounded weights-only smoke (fresh Adam/replay, target copied from online, step zero):
 
 ```powershell
-python run_train.py --init-weights logs/context-spatial-v2-integration-20261205/primary_10k/residual_onehot.pth --init-epsilon 0.05 --learning-rate 3e-6 --steps 12 --warmup 2 --batch-size 2 --train-every 1 --memory 16 --device cpu --threads 1 --output logs/context-spatial-new/smoke
-python run_eval.py logs/context-spatial-new/smoke/model_final.pth --episodes 2 --max-pieces 100
+python -m rl.run_train --init-weights logs/context-spatial-v2-integration-20261205/primary_10k/residual_onehot.pth --init-epsilon 0.05 --learning-rate 3e-6 --steps 12 --warmup 2 --batch-size 2 --train-every 1 --memory 16 --device cpu --threads 1 --output logs/context-spatial-new/smoke
+python -m evaluation.run_eval logs/context-spatial-new/smoke/model_final.pth --episodes 2 --max-pieces 100
 ```
 
 Fresh standalone uses `--architecture context_spatial_v2 --model-config docs/experiments/context_spatial_v2/onehot.json`. Full continuation instead uses `--resume <checkpoint_latest.pt>` and restores optimizer, replay, target, RNG and saved config. Do not combine `--resume` with `--init-weights` or `--learning-rate`; explicit existing branch configuration handles intentional resume changes. Never resume old replay under a changed architecture.
@@ -78,7 +78,7 @@ Fresh standalone uses `--architecture context_spatial_v2 --model-config docs/exp
 For a matched frozen-opponent warm start, the existing preparation helper now supports both architectures. Preparation alone does not train:
 
 ```powershell
-python -m scripts.run_ranked_pbt --prepare --warm-weights logs/context-spatial-v2-integration-20261205/primary_10k/residual_onehot.pth --opponents logs/dqn-ranked-pbt-20261205/training_opponents.json --seed 107100 --rate 3e-6 --output logs/context-spatial-pilot/primary_residual/initial
+python -m rl.pbt.run_ranked_pbt --prepare --warm-weights logs/context-spatial-v2-integration-20261205/primary_10k/residual_onehot.pth --opponents logs/dqn-ranked-pbt-20261205/training_opponents.json --seed 107100 --rate 3e-6 --output logs/context-spatial-pilot/primary_residual/initial
 ```
 
 This inherits the prior ranked pilot's training configuration and fixed opponent mixture. Use the original primary weights with the same seed/rate for the classic control. The helper creates a full initial state with empty replay and fresh Adam; it does not recover historical optimizer state. Use new output directories and verify available storage before preparing multiple full states.
@@ -108,7 +108,7 @@ No playing-strength gain, improved stability, arbitrary-piece gameplay, ONNX com
 
 ## Authorized pilot execution
 
-The user approved training after testing. Run `python -u -m scripts.run_context_pilot --output logs/context-spatial-pilot-20261205` once, using a new output directory. The runner executes four independent 5k-placement arms sequentially, saving weights/probing every500 placements and retaining the latest full state per arm. Exact full-state resumes between segments preserve training RNG and target-sync phase. No rewards or learner update rules are changed.
+The user approved training after testing. Run `python -u -m rl.experiments.run_context_pilot --output logs/context-spatial-pilot-20261205` once, using a new output directory. The runner executes four independent 5k-placement arms sequentially, saving weights/probing every500 placements and retaining the latest full state per arm. Exact full-state resumes between segments preserve training RNG and target-sync phase. No rewards or learner update rules are changed.
 
 The runner prepares 24 ordinary/recovery positions per source and records action disagreement, tie-aware rank correlation, margins, online/target gaps, source-Q difference and parameter L2 change. These are 500-placement aggregate changes, not per-update collapse localization. Replay age reports insertion ages in the rolling buffer, not PER-sampled ages. Curated setup/cavity labels remain future work. Frozen residual base preservation is asserted at each probe.
 

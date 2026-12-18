@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import torch
-from scripts.run_context_ranked_pbt import verify_sources
+from rl.pbt.run_context_ranked_pbt import verify_sources
 
 
 class ContextPBTContinuationTests(unittest.TestCase):

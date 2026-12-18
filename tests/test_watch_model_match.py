@@ -1,12 +1,32 @@
 import random
 import unittest
 import numpy as np
-from scripts.watch_model_match import track_colors,board_pixels,playback_control,animate_placement,PIECE_COLORS,GARBAGE_COLOR
+from evaluation.watch_model_match import track_colors,board_pixels,playback_control,animate_placement,PIECE_COLORS,GARBAGE_COLOR
 from tetris_ai.multiplayer import BattleMatch,VersusBoard,Packet
 from tetris_ai.clear_counts import ClearCounts
 
 
 class WatchModelMatchTests(unittest.TestCase):
+    def test_beam_only_animates_selected_move(self):
+        from evaluation.watch_model_match import beam_move
+        from tetris_ai.bag_search import PublicBagTracker
+        class Model:
+            observation_version = 4
+            def batch_predict(self, states, device):
+                return np.arange(len(states), dtype=float)
+        env = BattleMatch(seed=42)
+        b = env.player
+        track_colors(b)
+        shown = []
+        b.placement_animation = lambda board, action, seq: shown.append(action)
+        tracker = PublicBagTracker(b.current_piece, b.queue)
+        entries = list(env.get_next_states().items())
+        index = beam_move(b, entries, Model(), tracker, 'cpu', 0, 2, 2, 3, 1)
+        self.assertEqual(shown, [])
+        action, (_, seq) = entries[index]
+        env.step(action, seq, mode='realistic')
+        self.assertEqual(shown, [action])
+
     def test_clear_categories_are_exclusive(self):
         counts=ClearCounts()
         for lines in range(1,5):counts.record(lines,'No')

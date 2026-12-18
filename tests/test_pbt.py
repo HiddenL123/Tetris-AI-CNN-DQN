@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from tetris_ai.multiplayer import BattleMatch
 from tetris_ai.pbt import branch_checkpoint,clearly_better,score
-from scripts.run_ppo_pbt import LEARNING_RATES,initial_population,plan_exploitations
+from rl.pbt.run_ppo_pbt import LEARNING_RATES,initial_population,plan_exploitations
 
 
 class PBTTests(unittest.TestCase):

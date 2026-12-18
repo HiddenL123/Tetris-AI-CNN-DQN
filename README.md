@@ -1,24 +1,66 @@
 # Multiplayer Tetris CNN
 
-Train a shared CNN to choose legal placements under varied multiplayer rules and opponents. The engine has 22 rows, but the network sees only the 20 visible rows. Board-summary features also exclude hidden occupancy.
+Train the small win forecast with `python -m evaluation.win_probability --output logs/new-win-forecast`.
+Use `python -m evaluation.win_probability --predict logs/new-win-forecast/model.json --players s1_round_20000 pilot_primary_10k_classic` for probabilities conditional on a decided game. The model averages each player's statistics from separate ladder games. The final-totals comparison in the report is retrospective only. The stability check resamples 6 or 12 decided games 500 times per eligible held-out model and compares forecasts to another seed's decided win rate. It assumes known reference opponents.
 
-The deliverable is the trained CNN. Search supplies reachable movement sequences; the model chooses placements using the board, queue, hold, combo/back-to-back state, pending garbage, opponent summaries, timing and explicit rules. It uses one-step Double DQN with prioritized replay.
+Preview the [elite opponent and generated attack experiment](docs/elite_offense.md) with `python -m rl.experiments.elite_offense --plan-only`. It requires a manual `--execute` flag to train.
+
+Use `--tactical-bank datasets/opens-20261217 --tactical-weight 0.1` to add one training demonstration per DQN update with a 0.12 ranking margin. The separate `--curriculum-retention` flag enables checkpoint evaluation. Use `--elo-seed` to match a prior frozen benchmark.
+New elite runs reuse matching Frozen Elo games for the CNN panel. Add `--curriculum-retention` for experiments measuring tactical retention.
+
+See the [advanced construction pilot](docs/curriculum.md#advanced-construction-pilot) for elevated Doubles, donation variants and T-spin Triple training.
+The [full guided curriculum](docs/curriculum.md#full-guided-construction-run) also preserves relative action scores from the starting policy on ordinary training positions.
+The [opening and spatial-head experiment](docs/curriculum.md#opening-and-spatial-head-experiment) adds empty-board construction and tests height transfer.
+
+Estimate one checkpoint's [frozen Elo](docs/ladder.md#estimate-a-checkpoint-against-frozen-ratings) with `python -m evaluation.run_frozen_elo <model.pth>`. The command resumes saved matches and leaves the ladder unchanged.
+
+For quick DQN validation, set `--eval-every 5000` on a fresh run. The default [CNN panel](docs/training.md#quick-dqn-validation) uses `best_models/training_opponents.json` and swaps seats for 36 games per check.
+
+Develop a multiplayer Tetris CNN through competitive reinforcement learning, supervised tactical curricula, dataset collection and knowledge distillation. The engine has 22 rows, but the network sees only the 20 visible rows. Board-summary features also exclude hidden occupancy.
+
+The deliverable is the trained CNN. Search supplies reachable movement sequences; the model chooses placements using the board, queue, hold, combo/back-to-back state, pending garbage, opponent summaries, timing and explicit rules. The DQN workflow uses one-step Double DQN with prioritized replay. Curriculum workflows add isolated tactical acquisition and policy distillation without changing that RL target.
 
 ## Layout
+
+| Directory | Responsibility |
+| --- | --- |
+| `tetris_ai/` | Shared engine, architectures, agents, search, replay and ratings |
+| `curriculum/` | V6 collection, training, audit and evaluation |
+| `curriculum/{acquisition,distillation,diagnostics}/` | Natural/mirror probes, teacher distillation and spatial diagnostics |
+| `curriculum/{external,legacy}/` | External import/Fumen tools and required V1-V5 implementations |
+| `rl/`, `rl/pbt/`, `rl/experiments/` | DQN/PPO, population training and RL experiments |
+| `evaluation/`, `evaluation/diagnostics/` | Ladder, tournaments, viewer, gameplay and stacking diagnostics |
+| `tools/` | Conversion, model archiving, native builds and performance utilities |
+| `tests/`, `docs/` | Regression tests and workflow documentation |
+| `datasets/`, `best_models/`, `benchmarks/`, `ratings/`, `logs/`, `external/` | Data, protected models, outputs and optional external sources; paths unchanged |
+
+Run all commands from the repository root with `python -m`. Root launchers,
+`scripts/` and `tetris_external_curriculum/` are compatibility shims; use the new
+packages for new imports. Existing checkpoint and puzzle-bank module names remain
+resolvable through aliases. No implementations are duplicated.
+
+See [the current curriculum pipeline](docs/curriculum.md),
+[external imports](docs/external_curriculum.md), [the ladder](docs/ladder.md) and
+[project instructions](AGENTS.md). The classic CNN is the primary curriculum
+architecture; V3 10k is the tactical starting checkpoint. Older RL experiment
+commands below are reference workflows, not instructions to restart them.
+
 
 Watch two saved models with persistent piece colors and grey garbage:
 
 ```powershell
-python -m scripts.watch_model_match --first <first-model.pth> --second <second-model.pth> --start-paused
+python -m evaluation.watch_model_match --first <first-model.pth> --second <second-model.pth> --start-paused
 ```
 
 In the viewer, **Space** toggles autoplay, **N** advances one player turn plus scheduled opponent responses, and **Q/Escape** exits. Omit `--start-paused` to start automatically. The final board stays visible until dismissed. Colors are display-only and do not change model observations or game rules.
+
+Use the same DQN weights for both sides and add `--beam-depth 3` to watch the left model use opponent-blind beam search against regular greedy play. Defaults match the pilot with `--beam-width 2 --root-width 3 --scenarios 1`. Only selected moves are animated.
 
 **A** toggles movement animation for both models: hold, horizontal movement, rotations and the drop into place. Add `--animate` to start with animation enabled and `--move-delay-ms 60` to slow it down. Animation uses display copies and does not change match timing, decisions or rewards. Space/N during animation select the mode for the next turn; Q/Escape exits immediately.
 
 Each model has per-game clear counts on screen and in the final terminal summary: singles, doubles, triples, Tetrises, full T-spin singles/doubles/triples, and separate mini clears. Categories are exclusive and use the engine's attack/spin classification. Candidate search and animation previews never increment the live counts. The reusable `ClearCounts` helper is ready for later training integration; training charts are unchanged.
 
-The Windows [Jstris pixel/keyboard prototype](docs/jstris_visual.md) supports calibration, read-only inspection, and bounded solo playback with falling-piece feedback. Live-client calibration and low-gravity verification are required.
+Open the Windows [Jstris and TETR.IO solo panel](docs/jstris_visual.md) with `python -m tools.jstris_visual --gui`. It supports separate calibrations, read-only gravity tracking and bounded, explicitly armed playback. Both clients need live verification.
 
 The opt-in [combined champion pruning pilot](docs/experiments/combined_pruning.md) preserves both trained branches, compares physically smaller copies, and uses a matched unpruned recovery control.
 
@@ -32,11 +74,11 @@ The opt-in [combined champion pruning pilot](docs/experiments/combined_pruning.m
 | `tetris_ai/native/search.cpp` | Optional C++ placement enumeration                                        |
 | `tetris_ai/tetris.py`         | Base game and rendering                                                   |
 | `tetris_ai/memory_buffer.py`  | Prioritized replay                                                        |
-| `run_train.py`                | Mixed-rule training, opponent snapshot pool and resumption                |
-| `run_eval.py`                 | Per-profile/per-opponent evaluation and JSON export                       |
-| `run_interactive.py`          | Local single-player keyboard practice                                     |
+| `rl/run_train.py`                | Mixed-rule training, opponent snapshot pool and resumption                |
+| `evaluation/run_eval.py`                 | Per-profile/per-opponent evaluation and JSON export                       |
+| `evaluation/run_interactive.py`          | Local single-player keyboard practice                                     |
 | `tests/`                      | Game, learning and multiplayer regression tests                           |
-| `scripts/`                    | Device diagnostics, native build and bounded benchmarks                   |
+| `tools/`                      | Device diagnostics, native build and bounded benchmarks                   |
 | `docs/`                       | Training design, experiment details and performance/build instructions    |
 | `archive/`                    | Historical reference material                                             |
 | `logs/`                       | Weights, full checkpoints and TensorBoard events; ignored by Git          |
@@ -55,12 +97,12 @@ TensorBoard 2.20 still imports `pkg_resources`, so `requirements.txt` constrains
 
 ## Train
 
-The opt-in residual-context CNN starts fresh with `--architecture residual_context`. Saved architecture metadata controls evaluation and resume; omitting this option keeps the classic architecture for fresh runs. The bounded architecture experiment is `python -m scripts.run_architecture_experiment --output <new-directory>` (100k placements followed by comparison matches). Monitor the current run with `python -m tensorboard.main --logdir logs/residual-context-20261202/training --port 6014`. See [the architecture protocol](docs/training.md#residual-context-architecture-experiment).
+The opt-in residual-context CNN starts fresh with `--architecture residual_context`. Saved architecture metadata controls evaluation and resume; omitting this option keeps the classic architecture for fresh runs. The bounded architecture experiment is `python -m rl.experiments.run_architecture_experiment --output <new-directory>` (100k placements followed by comparison matches). Monitor the current run with `python -m tensorboard.main --logdir logs/residual-context-20261202/training --port 6014`. See [the architecture protocol](docs/training.md#residual-context-architecture-experiment).
 
 A pilot run with mixed profiles, varied garbage timing/messiness and mixed opponents:
 
 ```powershell
-python run_train.py --steps 100000 --profile mixed --opponent mixed --vary-rules --save-every 10000
+python -m rl.run_train --steps 100000 --profile mixed --opponent mixed --vary-rules --save-every 10000
 ```
 
 The default device is CUDA when available. Inspect pilot evaluation before committing to a multi-million-step run. `--steps` counts learner placements. The exploration schedule now reaches epsilon 0.1 at 50,000 placements and 0.05 at 100,000, controlled by `--epsilon-decay-steps` and `--epsilon-final-steps`. A 10,000-step pilot still tests early learning, not convergence.
@@ -68,22 +110,22 @@ The default device is CUDA when available. Inspect pilot evaluation before commi
 A short CPU pipeline check:
 
 ```powershell
-python run_train.py --steps 12 --warmup 2 --batch-size 2 --train-every 1 --memory 16 --device cpu --threads 1 --max-pieces 3 --output logs/smoke
+python -m rl.run_train --steps 12 --warmup 2 --batch-size 2 --train-every 1 --memory 16 --device cpu --threads 1 --max-pieces 3 --output logs/smoke
 ```
 
 See [training design and experiments](docs/training.md) for the v4/v5 comparison, reward shaping, teacher guidance, validation metrics and checkpoint selection.
 
-The controlled opponent-diversity pilot uses `python -m scripts.run_opponent_pilot --output <new-experiment-directory>` to continue the preserved V4 final training state for 25k steps per branch, then evaluate both branches and the baseline. It requires the local preserved repertoire. See the fixed-opponent section in [training design](docs/training.md) for the explicit `--branch-opponents` resume option and protocol.
+The controlled opponent-diversity pilot uses `python -m rl.experiments.run_opponent_pilot --output <new-experiment-directory>` to continue the preserved V4 final training state for 25k steps per branch, then evaluate both branches and the baseline. It requires the local preserved repertoire. See the fixed-opponent section in [training design](docs/training.md) for the explicit `--branch-opponents` resume option and protocol.
 
-V6 tests a lower learning rate on the same continuation: `python -m scripts.run_opponent_pilot --v6 --output <new-experiment-directory>`. It preserves the CNN architecture, uses the completed mixed run as the reference, validates every 5k placements and saves the best full training state. See [the V6 protocol](docs/training.md#v6-lower-learning-rate-continuation). Monitor the current experiment with `python -m tensorboard.main --logdir logs/cnn-v6-low-lr-20261201/training --port 6010`.
+V6 tests a lower learning rate on the same continuation: `python -m rl.experiments.run_opponent_pilot --v6 --output <new-experiment-directory>`. It preserves the CNN architecture, uses the completed mixed run as the reference, validates every 5k placements and saves the best full training state. See [the V6 protocol](docs/training.md#v6-lower-learning-rate-continuation). Monitor the current experiment with `python -m tensorboard.main --logdir logs/cnn-v6-low-lr-20261201/training --port 6010`.
 
-The follow-up replay-retention pilot uses `python -m scripts.run_opponent_pilot --retention --output <new-experiment-directory>` to continue V4 for 10k placements with 20% retained source replay. It compares matched 110k endpoints afterward. See [the retention protocol](docs/training.md#source-replay-retention-pilot). Monitor it with `python -m tensorboard.main --logdir logs/replay-retention-20261201/training --port 6011`.
+The follow-up replay-retention pilot uses `python -m rl.experiments.run_opponent_pilot --retention --output <new-experiment-directory>` to continue V4 for 10k placements with 20% retained source replay. It compares matched 110k endpoints afterward. See [the retention protocol](docs/training.md#source-replay-retention-pilot). Monitor it with `python -m tensorboard.main --logdir logs/replay-retention-20261201/training --port 6011`.
 
 ## Training profiles
 
-The revised preference-teaching run uses `python -m scripts.train_search_preferences --output <new-directory>` and reuses the saved search examples. Monitor the current run with `python -m tensorboard.main --logdir logs/search-preferences-20261202/training --port 6013`. It evaluates matches only after improving held-out imitation; see its `selection.json` and `status.json`.
+The revised preference-teaching run uses `python -m curriculum.distillation.train_search_preferences --output <new-directory>` and reuses the saved search examples. Monitor the current run with `python -m tensorboard.main --logdir logs/search-preferences-20261202/training --port 6013`. It evaluates matches only after improving held-out imitation; see its `selection.json` and `status.json`.
 
-The search-guided experiment pair is launched with `python -m scripts.run_search_experiments --output <new-directory>`. It compares a CNN taught by preview-limited local search with the same CNN after a short RL continuation. Follow `logs/search-guided-20261202/status.json` and `stdout.log`; the supervisor runs all phases sequentially. See [search-guided experiments](docs/training.md#search-guided-experiment-pair) for scope and budgets.
+The search-guided experiment pair is launched with `python -m curriculum.distillation.run_search_experiments --output <new-directory>`. It compares a CNN taught by preview-limited local search with the same CNN after a short RL continuation. Follow `logs/search-guided-20261202/status.json` and `stdout.log`; the supervisor runs all phases sequentially. See [search-guided experiments](docs/training.md#search-guided-experiment-pair) for scope and budgets.
 
 These are **generalized training configurations, not exact TETR.IO, Jstris or Puyo Puyo Tetris implementations**. Configure tables in `tetris_ai/rules.py`.
 
@@ -110,13 +152,13 @@ Search still uses hidden rows for legal collisions, so available actions can ind
 Quick visual check of one match:
 
 ```powershell
-python run_eval.py logs/<run>/model_final.pth --profile balanced --opponent balanced --episodes 1 --render
+python -m evaluation.run_eval logs/<run>/model_final.pth --profile balanced --opponent balanced --episodes 1 --render
 ```
 
 Full matrix (20 matches for each of 3 profiles x 3 heuristic opponents = 180 matches):
 
 ```powershell
-python run_eval.py logs/<run>/model_final.pth --episodes 20 --seed 1000 --max-pieces 1000 --output logs/evaluations/report.json
+python -m evaluation.run_eval logs/<run>/model_final.pth --episodes 20 --seed 1000 --max-pieces 1000 --output logs/evaluations/report.json
 ```
 
 Each game reports outcome, pieces, cleared lines, generated/sent/cancelled/received garbage, attack per piece and attack per simulated minute. Summaries are separate for each rules/opponent pair. Capped matches are reported separately and never counted as wins. Use identical seeds, speeds and caps when comparing models. Evaluation currently benchmarks against fixed heuristics; the training snapshot pool is not a substitute for external opponents or held-out client rules.
@@ -124,7 +166,7 @@ Each game reports outcome, pieces, cleared lines, generated/sent/cancelled/recei
 Compare a small, explicit selection of checkpoints on identical games (weights only):
 
 ```powershell
-python run_eval.py logs/<old-run>/model_final.pth logs/<new-run>/model_best.pth --episodes 20 --seed 30000 --max-pieces 300 --output comparison.json
+python -m evaluation.run_eval logs/<old-run>/model_final.pth logs/<new-run>/model_best.pth --episodes 20 --seed 30000 --max-pieces 300 --output comparison.json
 ```
 
 With two models and the default full matrix, this runs 360 games; use `--opponent balanced --episodes 5` for a smaller diagnostic sample. One-model JSON output remains a list of games. Multiple-model output contains each model's summary and games. Evaluation supports `--device cpu|cuda` and `--threads`; use the same device for close comparisons because numerical rounding can change near-tied choices.
@@ -142,7 +184,7 @@ New runs get unique directories. `model_stepN.pth` and `model_final.pth` contain
 With validation enabled, `--save-best-checkpoint` also preserves `checkpoint_best.pt` whenever validation improves; `best_checkpoint.json` identifies its step. This full state supports continuation from the selected best rather than only the latest step. Ordinary resumption keeps the saved learning rate and validation settings; controlled changes require an explicit branch configuration.
 
 ```powershell
-python run_train.py --resume logs/<run>/checkpoint_latest.pt --steps 5000000
+python -m rl.run_train --resume logs/<run>/checkpoint_latest.pt --steps 5000000
 ```
 
 `--steps` is the desired total. Resumption restores training and match settings; output defaults to a new directory. Use the same device for reproducibility. Full checkpoints contain Python objects: load only trusted local files. Version-3 multiplayer weights remain evaluable through the legacy observation path; preserve the diagnosed pilot for comparison. Old training checkpoints/replay cannot resume into version 4 because reward and observation semantics changed. Start fresh. Legacy raw/version-2 saves remain unsupported. Earlier incompatible historical saves were removed at the user's request; TensorBoard logs remain as historical records.
@@ -150,7 +192,7 @@ python run_train.py --resume logs/<run>/checkpoint_latest.pt --steps 5000000
 ## Play and monitor
 
 ```powershell
-python run_interactive.py
+python -m evaluation.run_interactive
 tensorboard --logdir logs
 ```
 
@@ -165,7 +207,7 @@ Originally based on [nlinker/tetris-ai-python](https://github.com/nlinker/tetris
 Run one unassisted game with no incoming garbage or opponent termination:
 
 ```powershell
-python -m scripts.evaluate_no_pressure logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --max-pieces 2000 --seed 77000 --device cuda --output logs/diagnostics/no-pressure-new
+python -m evaluation.diagnostics.evaluate_no_pressure logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --max-pieces 2000 --seed 77000 --device cuda --output logs/diagnostics/no-pressure-new
 ```
 
 Use a new output directory. Add `--render` for movement playback. Results and per-placement board health are saved as JSON and JSONL. The opponent context stays empty at nominal 1 PPS; the usual clock advances. Reaching the cap does not establish indefinite survival.
@@ -173,7 +215,7 @@ Use a new output directory. Add `--render` for movement playback. Results and pe
 ### Overnight controlled experiments
 
 ```powershell
-python -m scripts.run_overnight_experiments --output logs/overnight-stacking-small-20261203
+python -m rl.experiments.run_overnight_experiments --output logs/overnight-stacking-small-20261203
 ```
 
 Use a new output directory. The supervisor runs 180 capped stacking/pressure games and selected failure probes, then fresh 100k-step `classic_small` training, then matched 99-game panels. Only one workload runs at a time; a failed stage stops the queue. `status.json` tracks stages and child PID. Diagnostic results are in `diagnostics/results.json`; training graphs are under `training/`.
@@ -187,7 +229,7 @@ python -m tensorboard.main --logdir logs/overnight-stacking-small-20261203/train
 ### Longer recovery training and experimental planning
 
 ```powershell
-python -m scripts.run_recovery_long --output logs/recovery-long-new
+python -m rl.experiments.run_recovery_long --output logs/recovery-long-new
 python -m tensorboard.main --logdir logs/recovery-long-20261203 --port 6016
 ```
 
@@ -196,7 +238,7 @@ The supervisor continues original V4 from100k to300k in two sequential arms: con
 The separate bag-aware planner is opt-in and is not used in these training runs:
 
 ```powershell
-python -m scripts.evaluate_bag_search logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --output logs/diagnostics/planner-new.json --max-pieces 50 --depth 7 --width 2 --root-width 3 --scenarios 2 --device cpu
+python -m evaluation.evaluate_bag_search logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --output logs/diagnostics/planner-new.json --max-pieces 50 --depth 7 --width 2 --root-width 3 --scenarios 2 --device cpu
 ```
 
 Depth supports1-14 placements. This is a sampled beam-search prototype requiring public history from a known initial bag boundary; it handles visible preview and hold without reading the private bag. It simulates existing garbage packets but not future opponent attacks. Sample-specific future decisions may be optimistic. It is not yet a demonstrated gameplay improvement.
@@ -204,7 +246,7 @@ Depth supports1-14 placements. This is a sampled beam-search prototype requiring
 ### Reactive search during evaluation
 
 ```powershell
-python run_eval.py logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --planner bag --planner-depth 7 --planner-width 2 --planner-root-width 3 --planner-scenarios 2 --episodes 1 --profile balanced --opponent balanced --max-pieces 100 --device cpu --threads 1 --output logs/diagnostics/reactive-game.json
+python -m evaluation.run_eval logs/repertoire/v4_v5_baseline_20261201/v4_final.pth --planner bag --planner-depth 7 --planner-width 2 --planner-root-width 3 --planner-scenarios 2 --episodes 1 --profile balanced --opponent balanced --max-pieces 100 --device cpu --threads 1 --output logs/diagnostics/reactive-game.json
 ```
 
 Add `--render` for movement playback. Search assumes no new opponent actions during its rollout, resolves packets already visible to the player, and rebuilds after each real placement. Opponent-board summaries are explicitly masked; existing weights were not trained with this mask. For a comparable greedy baseline, replace the planner options with `--opponent-blind`. Default evaluation and the active training queue are unchanged. Larger depths/widths/scenario counts increase computation; the planner is experimental.
@@ -214,7 +256,7 @@ Add `--render` for movement playback. Search assumes no new opponent actions dur
 `--architecture blind_onehot` and `--architecture blind_piece_mask` train fresh opponent-blind CNNs with shared piece encoders. Both remove opponent-derived summaries and distinguish empty hold from unknown previews; raw observation transport remains4 by default, with architecture-tagged checkpoint compatibility. Old replay cannot be resumed into these architectures.
 
 ```powershell
-python -m scripts.run_piece_encoding_experiment --output logs/piece-encoding-new --after logs/recovery-long-20261203/status.json
+python -m rl.experiments.run_piece_encoding_experiment --output logs/piece-encoding-new --after logs/recovery-long-20261203/status.json
 python -m tensorboard.main --logdir logs/piece-encoding-20261203 --port 6017
 ```
 
@@ -223,7 +265,7 @@ Check the existing `logs/piece-encoding-20261203/status.json` before launching a
 ### DQN population pilot
 
 ```powershell
-python -m scripts.run_dqn_pbt --output logs/dqn-pbt-new
+python -m rl.pbt.run_dqn_pbt --output logs/dqn-pbt-new
 ```
 
 Starts six learners from preserved V4's full100k state, two independent seeds per learning rate (`1e-4`, `3e-5`, `1e-5`). Four10k rounds run sequentially. Matched18-game heuristic evaluations protect the top half; a donor needs at least three more wins and three fewer losses to replace a bottom-half learner. Replacement copies online/target networks, Adam, replay/priorities and aligned exploration/update state, keeps recipient randomness, and resets its match before collecting new transitions. Only learning rate mutates; V4's original observations, rewards, opponents and teacher/recovery controls remain unchanged.
@@ -235,9 +277,9 @@ The original V4 starts as protected champion. Separate99-game source/champion co
 PPO is an independent learner using the classic CNN, opponent-blind inputs, a policy over legal placements and a state-value head. It uses fresh on-policy rollouts without a DQN replay buffer or teacher moves. Piece-encoding experiments are deferred.
 
 ```powershell
-python run_ppo.py --steps 100000 --device cuda --threads 4 --search-backend native --output logs/ppo-new
-python run_ppo.py --resume logs/ppo-new/checkpoint_latest.pt --steps 200000 --device cuda --output logs/ppo-resumed
-python run_eval.py logs/ppo-new/model_final.pth --episodes 2 --profile balanced --opponent balanced --max-pieces 300
+python -m rl.run_ppo --steps 100000 --device cuda --threads 4 --search-backend native --output logs/ppo-new
+python -m rl.run_ppo --resume logs/ppo-new/checkpoint_latest.pt --steps 200000 --device cuda --output logs/ppo-resumed
+python -m evaluation.run_eval logs/ppo-new/model_final.pth --episodes 2 --profile balanced --opponent balanced --max-pieces 300
 python -m tensorboard.main --logdir logs/ppo-classic-20261203/training --port 6018
 ```
 
@@ -248,7 +290,7 @@ Ordinary resumption restores the saved learning rate. To deliberately branch at 
 The controlled three-rate sweep starts each arm from the original PPO100k full checkpoint, trains to120k at `1e-4`, `3e-5` or `1e-5`, then evaluates the source and final endpoints sequentially:
 
 ```powershell
-python -m scripts.run_ppo_lr_sweep --output logs/ppo-lr-new
+python -m rl.experiments.run_ppo_lr_sweep --output logs/ppo-lr-new
 ```
 
 Check `status.json` under that output for progress; TensorBoard can use the same output root. The sweep changes only learning rate and does not perform PBT copying or promotion.
@@ -256,7 +298,7 @@ Check `status.json` under that output for progress; TensorBoard can use the same
 The six-member PPO PBT experiment starts from the preserved 100k full checkpoint, with two independently seeded members at each tested learning rate. It trains each member sequentially to 140k, performs matched selection every 10k, and runs a separate 99-game confirmation against the original PPO100k source:
 
 ```powershell
-python -m scripts.run_ppo_pbt --output logs/ppo-pbt-new
+python -m rl.pbt.run_ppo_pbt --output logs/ppo-pbt-new
 ```
 
 Check `status.json` for progress. Exploitation copies model and Adam state only into clearly weaker bottom-half members; recipient RNG streams are retained. The final confirmation panel uses new seeds and does not automatically promote a model.
@@ -264,7 +306,7 @@ Check `status.json` for progress. Exploitation copies model and Adam state only 
 To audit KL early stopping on one shared rollout from a trusted full checkpoint:
 
 ```powershell
-python -m scripts.diagnose_ppo_kl --checkpoint logs/ppo-classic-20261203-continue200k/checkpoint_latest.pt --output logs/ppo-kl-new --device cuda
+python -m tools.diagnose_ppo_kl --checkpoint logs/ppo-classic-20261203-continue200k/checkpoint_latest.pt --output logs/ppo-kl-new --device cuda
 ```
 
 This compares the unchanged minibatch gate with exact full-action, full-rollout KL checks when that gate triggers. Both arms restore the same model, Adam state and minibatch order. It evaluates baseline and both updated policies on the same 18 heuristic matches (seeds 86000–86001, three rules and three opponents, cap 300). Results include each rule/opponent combination. This is a single-update diagnostic, not evidence of long-run strength; production training retains its original gate. Use `--seed` to select a different evaluation seed range.
@@ -272,7 +314,7 @@ This compares the unchanged minibatch gate with exact full-action, full-rollout 
 Evaluation win rate is wins/(wins+losses), excluding caps and draws. With no decided games it is JSON null and omitted from TensorBoard. `win_rate_decided` explicitly names this convention; `win_fraction_all` preserves wins/all-games as a separate diagnostic. Historical TensorBoard `win_rate` events used wins/all-games. Checkpoint-selection scores and PBT count-based gates remain unchanged for compatibility. To derive comparable historical graphs without rewriting records:
 
 ```powershell
-python -m scripts.backfill_decided_win_rate --run logs/dqn-pbt-20261204 --output logs/dqn-pbt-20261204/decided_win_rates --watch
+python -m tools.backfill_decided_win_rate --run logs/dqn-pbt-20261204 --output logs/dqn-pbt-20261204/decided_win_rates --watch
 ```
 
 The DQN PBT pilot inherits V4 validation every25000 steps and also validates at every10000-step segment endpoint; therefore125k is an additional scheduled validation, not an extra training segment or PBT replacement round.
@@ -280,21 +322,21 @@ The DQN PBT pilot inherits V4 validation every25000 steps and also validates at 
 PBT-focused final validation (eight frozen candidates,330 games each, sequential; no training):
 
 ```powershell
-python -m scripts.run_final_validation --output logs/final-validation-new
+python -m evaluation.run_final_validation --output logs/final-validation-new
 ```
 
 Use `status.json` for progress, `progress_summary.json` for completed panels and `analysis.json` for the final matched comparison. The default95000-series seeds are now reserved for this run and become inspected when used.
 
 # One-hot DQN PBT continuation
 
-The opt-in `context_spatial_v2` and `champion_residual_v2` architectures, migration commands, JSON presets, compatibility checks and benchmarks are documented in [Context-Spatial integration](docs/experiments/context_spatial_v2/README.md). Existing architectures remain the defaults. Residual migration preserves the source policy initially and uses a frozen champion plus a trainable correction; it is a weights-only fresh start, not a full-state continuation. The standalone full-architecture experiment is supervised by `scripts.run_context_standalone`; inspect `logs/context-spatial-full-20261206/status.json` for live state. Charts: `python -m tensorboard.main --logdir logs/context-spatial-full-20261206/charts --port 6007`.
+The opt-in `context_spatial_v2` and `champion_residual_v2` architectures, migration commands, JSON presets, compatibility checks and benchmarks are documented in [Context-Spatial integration](docs/experiments/context_spatial_v2/README.md). Existing architectures remain the defaults. Residual migration preserves the source policy initially and uses a frozen champion plus a trainable correction; it is a weights-only fresh start, not a full-state continuation. The standalone full-architecture experiment is supervised by `rl.experiments.run_context_standalone`; inspect `logs/context-spatial-full-20261206/status.json` for live state. Charts: `python -m tensorboard.main --logdir logs/context-spatial-full-20261206/charts --port 6007`.
 
 [Best models](best_models/README.md) explains the curated archive and periodic completed-run cleanup commands. Archived files are immutable hard links; use a new training output directory when continuing them.
 
 An independent linear-policy experiment uses cross-entropy search to tune the existing five heuristic coefficients (no CNN or reward changes):
 
 ```powershell
-python -u -m scripts.optimize_linear_policy --output logs/linear-policy-cem-20261205
+python -u -m rl.experiments.optimize_linear_policy --output logs/linear-policy-cem-20261205
 ```
 
 It waits for `logs/champion-tournament-20261205/status.json` to complete, then runs12 candidates across6 generations against the three heuristic styles. The hole penalty is fixed at1 to remove positive-scale redundancy; the other four positive ratios are searched in bounded log space. `best_policy.json` stores the selected five weights; it is a linear-policy artifact, not a CNN checkpoint. Selection uses separate heuristic-only games. Final panels compare the selected policy and original balanced weights against all3 heuristics plus the7 tournament CNNs, with equal1pps, swapped seats and separate W/L/caps. Status, protocol and full game records live in the output directory; original heuristics are unchanged.
@@ -302,7 +344,7 @@ It waits for `logs/champion-tournament-20261205/status.json` to complete, then r
 The newer short ranked pilot uses three protected champions with **3/2/1 total descendants**, including one unchanged-rate descendant per champion. It warm-starts all sources with empty replay and fresh Adam, uses rates `3e-6 / 1e-5 / 3e-5`, and runs two 5k-placement rounds per learner. Updated frozen CNNs occupy25% of training matches; mixed heuristics fill the rest. Source models are preserved, and top-three full states are archived before pruning obsolete states created within the new run.
 
 ```powershell
-python -u -m scripts.run_ranked_pbt --output logs/dqn-ranked-pbt-20261205
+python -u -m rl.pbt.run_ranked_pbt --output logs/dqn-ranked-pbt-20261205
 python -m tensorboard.main --logdir logs/dqn-ranked-pbt-20261205/charts --port 6007
 ```
 
@@ -315,7 +357,7 @@ DQN training charts now use actual rolling averages over the last100 completed e
 Run the six-learner continuation from the three converted full checkpoints:
 
 ```powershell
-python -u -m scripts.run_dqn_pbt --onehot --output logs/dqn-onehot-pbt-20261205
+python -u -m rl.pbt.run_dqn_pbt --onehot --output logs/dqn-onehot-pbt-20261205
 ```
 
 Use a new output directory. Two independently seeded branches per source start at learning rates `1e-5` and `3e-5`; training runs sequentially on the GPU. Rounds end at 150k, 160k, 170k and 180k absolute steps. The 130k source gets 20k placements before the first round; the 140k sources get 10k. Existing PBT exploitation gates and rate mutations remain unchanged. Original converted checkpoints remain protected. Progress is recorded in `status.json`; final confirmation compares all three sources and the selected champion.
@@ -323,47 +365,3 @@ Use a new output directory. Two independently seeded branches per source start a
 ```powershell
 python -m tensorboard.main --logdir logs/dqn-onehot-pbt-20261205 --port 6007
 ```
-
-# Project instructions
-
-## Goal and current baseline
-
-- Build a strong multiplayer Tetris CNN with purposeful offense, safe recovery and adaptable tactics, not just passive survival.
-- Current user-selected baseline: `best_models/combined_prune25_55k_20261208/model.pth`; preserve the 5k pruned champion as an alternative. Verify local paths and manifest before use. Architecture: `combined_pruned_v1`, with inherited classic and Context-Spatial branches.
-- Prefer inherited weights, ranked PBT and tactical curricula over expensive scratch training. Prioritize hole prevention, efficient downstacking and consistent offensive setup construction. Named tactics are opt-in curriculum work; preserve unconventional viable strategies and teach safe abandonment.
-- Historical experiments and seed usage: [docs/experiment_history.md](docs/experiment_history.md). Read only relevant sections when needed; do not load the entire history by default. Historical instructions to launch or continue experiments are not current authorization. Verify live run status locally.
-
-## Organization
-
-- Root: permanent CLI entry points. `tetris_ai/`: reusable implementation. `scripts/`: disposable experiment runners. Permanent code and tests should not depend on disposable scripts; extract shared helpers before deleting them.
-- `best_models/`: protected model archive; `logs/`: local run artifacts; `tests/`: regression tests; `docs/`: methods and experiment history.
-- Generalize existing code before adding another hardcoded runner. Keep README and CLI help synchronized. Avoid unnecessary class/module renames because full checkpoints serialize Python objects.
-
-## Model and training safety
-
-- Never overwrite archived weights or hard links, delete user checkpoints, or disturb an active training process without explicit authorization. Use new output directories; verify archive hashes. Inspect filenames/configs before loading large replay states. Load only trusted full checkpoints.
-- Preserve legacy loaders, architecture tags, observation versions, `model_config`, optimizer/replay compatibility and model behavior. Reject incompatible resume/copy. Do not silently change rewards, observation semantics, discount, replay, target synchronization or training controls.
-- One-step Double DQN: online network selects next legal candidate; target network evaluates it. Do not silently substitute afterstate or multi-step targets.
-- Distinguish weights-only restart (step 0, fresh Adam/replay, target=online) from full-state resume. Ranked PBT copies online/target/Adam/replay exactly, preserves recipient streams on exploitation and resets match/logging windows. Align target-sync phase; use matching model configs and frozen opponent pools. Preserve source models and selected champions before scoped cleanup.
-- No long training, live-client playback or automatic promotion without explicit request.
-
-## Engine and learning invariants
-
-- Engine: 22 rows, CNN and board health: 20 visible rows. Keep candidate prediction, fast placement and legal movement playback equivalent; retain spin-eligible paths, SRS kicks and hold legality.
-- Keep varying rules in observations; generalized profiles and placement clock are not exact client implementations. Preserve garbage delay/caps/blocking, combo/B2B, perfect clears and `generated = cancelled + sent`.
-- Long-term policy should be opponent-blind. Legacy v4/v5 include opponent height/pending/rate; do not silently remove them. Bag planning masks these fields, assumes no future opponent moves, resolves known pending packets and replans every placement.
-- Recovery shaping: `gamma*Phi(next)-Phi(current)`, visible cells only, terminal potential zero including caps. Do not clip shaping differences. Separate base and recovery rewards; log optimizer metrics only on actual updates. Recovery starts use legal garbage insertion; teacher transitions must be real and teacher disabled in evaluation.
-- Full resume restores boards, RNG, packets, timing, opponent pool, replay, optimizer, target, teacher and metric accumulators.
-
-## Evaluation and verification
-
-- Report wins/losses/caps/draws separately; decided win rate = W/(W+L), undefined if no decided games. Keep historical selection score semantics unless explicitly changed.
-- Use matched seeds, rules, opponents and swapped CNN seats. Keep independent confirmation seeds; previously inspected seeds are development data. Report uncertainty and limitations; smoke tests do not establish strength.
-- Measure attack bursts, preparation cost, inaccessible holes, recovery and setup abandonment alongside match outcomes. Do not add tactic/burst rewards silently.
-- Run relevant tests, then `python -B -m unittest discover -s tests -v`. For integration use a bounded CPU smoke in a new temporary output:
-  `python run_train.py --steps 12 --warmup 2 --batch-size 2 --train-every 1 --memory 16 --device cpu --threads 1 --output <temporary-directory>`
-- Verify model loading, short resume and legal match playback after relevant changes. State tests actually run and any limitations.
-
-## External visual client
-
-- Jstris adapter is a bounded solo prototype; no public matches, browser internals or network interception. Explicit arming/playback only; stop on focus loss, ambiguous state or emergency key. Observe queue changes, cancel stale input and replan; no automatic restarts or catch-up bursts. Gravity and real-client reliability remain unverified. See docs/jstris_visual.md when working on this component.

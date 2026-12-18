@@ -9,7 +9,7 @@ from tetris_ai.ppo import PPOModel,advantages,clipped_surrogate,update
 from tetris_ai.multiplayer import BattleMatch
 from tetris_ai.evaluation import evaluate_model,summarize
 from tetris_ai.model import load_multiplayer_weights
-from run_ppo import train,parser,save_weights
+from rl.run_ppo import train,parser,save_weights
 
 
 class PPOTests(unittest.TestCase):
@@ -78,7 +78,7 @@ class PPOTests(unittest.TestCase):
             self.assertTrue(torch.equal(direct['torch_rng'],resumed['torch_rng']))
 
     def test_diagnostic_kl_is_full_distribution_average(self):
-        from scripts.diagnose_ppo_kl import rollout_kl
+        from tools.diagnose_ppo_kl import rollout_kl
         class Fixed:
             def policy_value(self,states,device):
                 return torch.distributions.Categorical(probs=torch.tensor(states)),torch.tensor(0.)

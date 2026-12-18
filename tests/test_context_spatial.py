@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import numpy as np
 import torch
-from run_train import parser,train,save_weights,save_checkpoint
+from rl.run_train import parser,train,save_weights,save_checkpoint
 from tetris_ai.model import build_model,load_multiplayer_weights
 from tetris_ai.context_spatial import ContextSpatialV2,ChampionResidualV2,SpatialAttention,piece_tokens,standard_masks
 from tetris_ai.multiplayer import BattleMatch,scalar_features
@@ -15,7 +15,7 @@ from tetris_ai.tetris import TETROMINOS
 from tetris_ai.ddqn_agent import DDQNAgent
 from tetris_ai.dqn_pbt import branch_checkpoint
 from tetris_ai.frozen_opponents import FrozenOpponents
-from scripts.migrate_context_spatial import migrate
+from tools.migrate_context_spatial import migrate
 
 SMALL=dict(width=16,compression=4,heads=2,encoding='onehot',cross_attention=False)
 

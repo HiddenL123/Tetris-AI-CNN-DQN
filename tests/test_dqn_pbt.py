@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 import numpy as np
 import torch
-from run_train import train,parser
+from rl.run_train import train,parser
 from tetris_ai.dqn_pbt import branch_checkpoint
-from scripts.run_dqn_pbt import prune_checkpoint
+from rl.pbt.run_dqn_pbt import prune_checkpoint
 
 
 class DQNPBTTests(unittest.TestCase):

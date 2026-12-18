@@ -11,7 +11,7 @@ from tetris_ai.model import build_model,load_multiplayer_weights
 from tetris_ai.structured_pruning import compact,dimensions,ActivationImportance
 from tetris_ai.frozen_opponents import FrozenOpponents
 from tetris_ai.dqn_pbt import branch_checkpoint
-from run_train import save_weights,train,parser
+from rl.run_train import save_weights,train,parser
 
 
 def inputs(version=4,batch=5):

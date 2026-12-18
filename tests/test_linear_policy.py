@@ -29,7 +29,7 @@ class LinearPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):weights_from_theta([float('nan')]*4)
 
     def test_equal_speed_swapped_play_and_caps_not_wins(self):
-        from scripts.run_champion_tournament import play,row
+        from evaluation.run_champion_tournament import play,row
         models={k:LinearPolicy(v) for k,v in PRESETS.items()}
         with torch.inference_mode():
             games=[play('balanced','aggressive',models,'balanced',23,2),

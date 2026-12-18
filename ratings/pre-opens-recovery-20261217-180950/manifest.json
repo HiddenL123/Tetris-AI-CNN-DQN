@@ -1,0 +1,437 @@
+{
+  "pilot_primary_10k_classic": {
+    "notes": "User-selected retained pilot endpoint; confirmation117 games, decided win rate 82.2%; one training seed.",
+    "files": {
+      "weights": {
+        "path": "best_models\\pilot_primary_10k_classic\\model.pth",
+        "source": "logs\\context-spatial-pilot-20261205\\primary_10k_classic\\model_step5000.pth",
+        "sha256": "9b9d5a96d79d43c1a994f898ee65c7ab98c692fccbe7d4fccce28ece59177046",
+        "bytes": 13976677,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\pilot_primary_10k_classic\\checkpoint.pt",
+        "source": "logs\\context-spatial-pilot-20261205\\primary_10k_classic\\checkpoint_latest.pt",
+        "sha256": "7782133765a5d5a435fb064f801711757f6e626377360022c6078302a7099015",
+        "bytes": 563015525,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "pilot_primary_10k_residual": {
+    "notes": "User-selected retained pilot endpoint; confirmation117 games, decided win rate 79.3%; one training seed.",
+    "files": {
+      "weights": {
+        "path": "best_models\\pilot_primary_10k_residual\\model.pth",
+        "source": "logs\\context-spatial-pilot-20261205\\primary_10k_residual\\model_step5000.pth",
+        "sha256": "afbbd76ae27fb1209e0d8451a7e282c78f882795dc39b8cddee42272ac078c94",
+        "bytes": 19428801,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\pilot_primary_10k_residual\\checkpoint.pt",
+        "source": "logs\\context-spatial-pilot-20261205\\primary_10k_residual\\checkpoint_latest.pt",
+        "sha256": "fa71404bf4d98eea78d8c8ba871f7d6c187c33425325e1462d0a51b1aedc0f3d",
+        "bytes": 552250720,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "pilot_secondary_5k_classic": {
+    "notes": "User-selected retained pilot endpoint; confirmation117 games, decided win rate 71.7%; one training seed.",
+    "files": {
+      "weights": {
+        "path": "best_models\\pilot_secondary_5k_classic\\model.pth",
+        "source": "logs\\context-spatial-pilot-20261205\\secondary_5k_classic\\model_step5000.pth",
+        "sha256": "75432a9cff6d11b5477598018c2729087e91a0e66e97ab0a2cbf92a4e37f197e",
+        "bytes": 13976677,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\pilot_secondary_5k_classic\\checkpoint.pt",
+        "source": "logs\\context-spatial-pilot-20261205\\secondary_5k_classic\\checkpoint_latest.pt",
+        "sha256": "d8f3d081b86770238e70786fc9556c163ea39491282edd2af41882d9a18f4f83",
+        "bytes": 561767973,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "ranked_primary10k": {
+    "notes": "Protected source champion; original10k snapshot.",
+    "files": {
+      "weights": {
+        "path": "best_models\\ranked_primary10k\\model.pth",
+        "source": "logs\\dqn-ranked-pbt-20261205\\slot4\\round_10000\\model_step10000.pth",
+        "sha256": "8ccccde367ff2618ab3cde0bae056d2586e2c2df595fbdaf7c139aa2f38b529b",
+        "bytes": 13976705,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\ranked_primary10k\\checkpoint.pt",
+        "source": "logs\\dqn-ranked-pbt-20261205\\slot4\\round_10000\\checkpoint_latest.pt",
+        "sha256": "28ae3742c7f7e9a09eb2a4a4a02e69ad51271cab67b164ed9b24a36e2f808d11",
+        "bytes": 1012179621,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "ranked_secondary5k": {
+    "notes": "Protected source5k snapshot; archived full state retained at population step10k, not new training.",
+    "files": {
+      "weights": {
+        "path": "best_models\\ranked_secondary5k\\model.pth",
+        "source": "logs\\dqn-ranked-pbt-20261205\\slot2\\round_5000\\model_step5000.pth",
+        "sha256": "981a41557536377209811798fd629a53878766d0a9cf8aba2b712f0331d358f7",
+        "bytes": 13976677,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\ranked_secondary5k\\checkpoint.pt",
+        "source": "logs\\dqn-ranked-pbt-20261205\\archive\\step_10000\\rank2\\checkpoint_latest.pt",
+        "sha256": "c0b034da9e08044b184c97ab3e15b401dc556ffb0b8b35544e37fc938b10dee2",
+        "bytes": 565247525,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "v4_final": {
+    "notes": "Protected original V4 benchmark.",
+    "files": {
+      "weights": {
+        "path": "best_models\\v4_final\\model.pth",
+        "source": "logs\\repertoire\\v4_v5_baseline_20261201\\v4_final.pth",
+        "sha256": "bd7cf5a4909c12fcea23baebdadd812f97cdee231282bd33c7349ce15c0259c2",
+        "bytes": 13915153,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "v5_final": {
+    "notes": "Protected original V5 benchmark.",
+    "files": {
+      "weights": {
+        "path": "best_models\\v5_final\\model.pth",
+        "source": "logs\\repertoire\\v4_v5_baseline_20261201\\v5_final.pth",
+        "sha256": "6203388386d4f642bb69cca5b1e4ad05013c3a3bdf9ceb5d9d6984dba002f321",
+        "bytes": 13927441,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "mixed105k": {
+    "notes": "Historical alternative; weights only.",
+    "files": {
+      "weights": {
+        "path": "best_models\\mixed105k\\model.pth",
+        "source": "logs\\opponent-diversity-20261201-pilot\\mixed\\model_step105000.pth",
+        "sha256": "cc87bc44ebc14cb6d723fc1cd077887f688f9bf49f3a3f7257bd08b16d4c939c",
+        "bytes": 13915229,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "old_champion150k": {
+    "notes": "Earlier leading onehot candidate; weights only.",
+    "files": {
+      "weights": {
+        "path": "best_models\\old_champion150k\\model.pth",
+        "source": "logs\\dqn-onehot-pbt-20261205\\champion130k_lr1e-05\\round_150000\\training\\model_final.pth",
+        "sha256": "c9c320311279352f1ecc3d246c24b33020b5966b551e17ccbedc665d856f8cab",
+        "bytes": 13976593,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "old_seed2_160k": {
+    "notes": "Earlier retained opponent/candidate; weights only.",
+    "files": {
+      "weights": {
+        "path": "best_models\\old_seed2_160k\\model.pth",
+        "source": "logs\\dqn-onehot-pbt-20261205\\seed2_140k_lr1e-05\\round_160000\\training\\model_final.pth",
+        "sha256": "3825b28f22abe3beb8b8684fb922c38e007e289b6b8b80114cc89fca84399fab",
+        "bytes": 13976593,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "ppo_pbt_champion": {
+    "notes": "Protected PPO PBT champion; distinct algorithm.",
+    "files": {
+      "weights": {
+        "path": "best_models\\ppo_pbt_champion\\model.pth",
+        "source": "logs\\ppo-pbt-20261204\\champion\\model.pth",
+        "sha256": "6d595a728684c44e50bf0c7ae93932411f8ae774b8055aa1e616d45c1d4d0ed6",
+        "bytes": 14075669,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "ppo181920": {
+    "notes": "Earlier selected PPO comparison checkpoint; weights only.",
+    "files": {
+      "weights": {
+        "path": "best_models\\ppo181920\\model.pth",
+        "source": "logs\\ppo-classic-20261203-continue200k\\model_step181920.pth",
+        "sha256": "c32b70780ba14092266ff9295be0d096816fddd8073501d712e1367021169101",
+        "bytes": 14075829,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "v4_75k": {
+    "notes": "Protected frozen repertoire.",
+    "files": {
+      "weights": {
+        "path": "best_models\\v4_75k\\model.pth",
+        "source": "logs\\repertoire\\v4_v5_baseline_20261201\\v4_75k.pth",
+        "sha256": "0221c1cddbb250e7b6482466f1e55b58b7b30f4fb7ab6862c8ba54d899817a5b",
+        "bytes": 13915265,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "v5_75k": {
+    "notes": "Protected frozen repertoire.",
+    "files": {
+      "weights": {
+        "path": "best_models\\v5_75k\\model.pth",
+        "source": "logs\\repertoire\\v4_v5_baseline_20261201\\v5_75k.pth",
+        "sha256": "36bdbb3e40bbc320fedbc640aaa7d17cc429e47a34843ebaf834a22bf26a77c3",
+        "bytes": 13927553,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "dqn_champion130k": {
+    "notes": "Previously protected pre-conversion DQN champion.",
+    "files": {
+      "weights": {
+        "path": "best_models\\dqn_champion130k\\model.pth",
+        "source": "logs\\dqn-pbt-20261204\\champion\\model.pth",
+        "sha256": "70a8b10dd6d74031e9f86783d5a875b391ede2477f842ea38bbb58f53c591504",
+        "bytes": 13915153,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\dqn_champion130k\\checkpoint.pt",
+        "source": "logs\\dqn-pbt-20261204\\champion\\checkpoint_latest.pt",
+        "sha256": "7cb404c7b6d3419a53a2fb6436b0429b431eb3e59a07899b21d8e1ebc63647ca",
+        "bytes": 956096733,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "dqn_seed1_140k": {
+    "notes": "Previously protected pre-conversion DQN champion.",
+    "files": {
+      "weights": {
+        "path": "best_models\\dqn_seed1_140k\\model.pth",
+        "source": "logs\\dqn-pbt-20261204\\lr1e-05_seed1\\round_140000\\training\\model_final.pth",
+        "sha256": "0da986e8b8ab08cccaa217a6eeb96288180507c234711bb5880c2c35f600e335",
+        "bytes": 13915153,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "dqn_seed2_140k": {
+    "notes": "Previously protected pre-conversion DQN champion.",
+    "files": {
+      "weights": {
+        "path": "best_models\\dqn_seed2_140k\\model.pth",
+        "source": "logs\\dqn-pbt-20261204\\lr1e-05_seed2\\round_140000\\training\\model_final.pth",
+        "sha256": "ba12e821197aa2ed217a47366c7d66ae7e7aacaa47cf1090b9c640be9e27ffc3",
+        "bytes": 13915153,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\dqn_seed2_140k\\checkpoint.pt",
+        "source": "logs\\dqn-pbt-20261204\\lr1e-05_seed2\\round_140000\\training\\checkpoint_latest.pt",
+        "sha256": "24a602c500fdbcb01695bc09375aff3e7fb02482e7e7829b1dfc9f52bb2f4377",
+        "bytes": 952978717,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "onehot_champion130k": {
+    "notes": "Previously protected converted onehot source.",
+    "files": {
+      "weights": {
+        "path": "best_models\\onehot_champion130k\\model.pth",
+        "source": "logs\\onehot-surgery-20261205\\champion130k\\model.pth",
+        "sha256": "8a21de796864d1cea5d1d2343ed2fa017d496238bfe56596ae31a2c86f40819d",
+        "bytes": 13974569,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "onehot_seed1_140k": {
+    "notes": "Previously protected converted onehot source.",
+    "files": {
+      "weights": {
+        "path": "best_models\\onehot_seed1_140k\\model.pth",
+        "source": "logs\\onehot-surgery-20261205\\seed1_140k\\model.pth",
+        "sha256": "14df236e3249fc3e29736c80636339542abb81fb1a0a4ecbf06764ee8c4c4a80",
+        "bytes": 13974569,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "onehot_seed2_140k": {
+    "notes": "Previously protected converted onehot source.",
+    "files": {
+      "weights": {
+        "path": "best_models\\onehot_seed2_140k\\model.pth",
+        "source": "logs\\onehot-surgery-20261205\\seed2_140k\\model.pth",
+        "sha256": "d72617be7b079c301b6c96269cbf96a17b02f9c801b91f9acef52c68e4859e44",
+        "bytes": 13974569,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context_spatial_150k_source": {
+    "notes": "Protected source for ranked PBT; standalone150k validation3 wins4 losses8 caps on15 games; no held-out strength claim.",
+    "files": {
+      "weights": {
+        "path": "best_models\\context_spatial_150k_source\\model.pth",
+        "source": "logs\\context-spatial-continue150k-20261206\\training\\model_final.pth",
+        "sha256": "b5659711418a85482ab8e5e9c02f807973678d64b1549c5a660401569afb77e6",
+        "bytes": 5652416,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context-ranked-pbt-20261206_rank1": {
+    "notes": "Ranked PBT candidate selected at160k; snapshot step150000; not an automatic replacement for earlier champions. Confirmation results: C:\\Users\\deant\\Desktop\\Coding\\Tetris_AI_final\\logs\\context-ranked-pbt-20261206\\summary.json",
+    "files": {
+      "weights": {
+        "path": "best_models\\context-ranked-pbt-20261206_rank1\\model.pth",
+        "source": "logs\\context-ranked-pbt-20261206\\archive\\step_160000\\rank1\\model.pth",
+        "sha256": "ff607f5cf886c67cebfe923fb038267b3663c8bfe72bca1e2b3628babde9dfd3",
+        "bytes": 5646654,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context-ranked-pbt-20261206_rank2": {
+    "notes": "Ranked PBT candidate selected at160k; snapshot step160000; not an automatic replacement for earlier champions. Confirmation results: C:\\Users\\deant\\Desktop\\Coding\\Tetris_AI_final\\logs\\context-ranked-pbt-20261206\\summary.json",
+    "files": {
+      "weights": {
+        "path": "best_models\\context-ranked-pbt-20261206_rank2\\model.pth",
+        "source": "logs\\context-ranked-pbt-20261206\\archive\\step_160000\\rank2\\model.pth",
+        "sha256": "50ab5ae83f08dfea75b63bd741d769446fd2d163a5e7e86809c858fc4163f4a0",
+        "bytes": 5652416,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context-ranked-pbt-20261206_rank3": {
+    "notes": "Ranked PBT candidate selected at160k; snapshot step160000; not an automatic replacement for earlier champions. Confirmation results: C:\\Users\\deant\\Desktop\\Coding\\Tetris_AI_final\\logs\\context-ranked-pbt-20261206\\summary.json",
+    "files": {
+      "weights": {
+        "path": "best_models\\context-ranked-pbt-20261206_rank3\\model.pth",
+        "source": "logs\\context-ranked-pbt-20261206\\archive\\step_160000\\rank3\\model.pth",
+        "sha256": "79ea6b466e91e6622e7841da50d1013963d705e50479a5118b675197cbdae6c8",
+        "bytes": 5652416,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context180k_rank1": {
+    "notes": "Protected180k endpoint from completed two-model PBT; confirmation in logs/context-two-model-pbt-20261206/summary.json",
+    "files": {
+      "weights": {
+        "path": "best_models\\context180k_rank1\\model.pth",
+        "source": "logs\\context-two-model-pbt-20261206\\rank1\\round_180000\\model_final.pth",
+        "sha256": "b67a240a7ac8d2eff3661f48b657ebdb33de1cfd2f73a7b6b84e0b0b85871100",
+        "bytes": 5652416,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context180k_rank2": {
+    "notes": "Protected180k endpoint from completed two-model PBT; confirmation in logs/context-two-model-pbt-20261206/summary.json",
+    "files": {
+      "weights": {
+        "path": "best_models\\context180k_rank2\\model.pth",
+        "source": "logs\\context-two-model-pbt-20261206\\rank2\\round_180000\\model_final.pth",
+        "sha256": "2934ed96dc0a3e901f6484fa271616dd8811f0ca08308ca0802df0e3da2641f9",
+        "bytes": 5652416,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context-ranked-pbt-200k-20261207_rank1": {
+    "notes": "Ranked PBT candidate selected at200000; snapshot step200000; not an automatic replacement for earlier champions. Confirmation results: C:\\Users\\deant\\Desktop\\Coding\\Tetris_AI_final\\logs\\context-ranked-pbt-200k-20261207\\summary.json",
+    "files": {
+      "weights": {
+        "path": "best_models\\context-ranked-pbt-200k-20261207_rank1\\model.pth",
+        "source": "logs\\context-ranked-pbt-200k-20261207\\archive\\step_200000\\rank1\\model.pth",
+        "sha256": "2c81799062d5b61f2cccc2a7e183f07c256fed066e043c9c3c124e202245ff14",
+        "bytes": 5652416,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context-ranked-pbt-200k-20261207_rank2": {
+    "notes": "Ranked PBT candidate selected at200000; snapshot step190000; not an automatic replacement for earlier champions. Confirmation results: C:\\Users\\deant\\Desktop\\Coding\\Tetris_AI_final\\logs\\context-ranked-pbt-200k-20261207\\summary.json",
+    "files": {
+      "weights": {
+        "path": "best_models\\context-ranked-pbt-200k-20261207_rank2\\model.pth",
+        "source": "logs\\context-ranked-pbt-200k-20261207\\archive\\step_200000\\rank2\\model.pth",
+        "sha256": "7e278a4289ba11dcb7129305548e0c561a886fdda748de15b2b3f7f641bea141",
+        "bytes": 5652416,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "context-ranked-pbt-200k-20261207_rank3": {
+    "notes": "Ranked PBT candidate selected at200000; snapshot step195000; not an automatic replacement for earlier champions. Confirmation results: C:\\Users\\deant\\Desktop\\Coding\\Tetris_AI_final\\logs\\context-ranked-pbt-200k-20261207\\summary.json",
+    "files": {
+      "weights": {
+        "path": "best_models\\context-ranked-pbt-200k-20261207_rank3\\model.pth",
+        "source": "logs\\context-ranked-pbt-200k-20261207\\archive\\step_200000\\rank3\\model.pth",
+        "sha256": "187099e2acb41c9a80a9fdd452a4796bc0a2ad8b17df1903d7182e242f4317e0",
+        "bytes": 5652416,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "combined_prune25_5k_20261208": {
+    "notes": "25% pruned combined model after 5k recovery training; matched 99-game validation on seeds 117000-117002: 53 wins, 22 losses, 24 caps (70.7% decided win rate). Candidate snapshot; not an automatic promotion.",
+    "files": {
+      "weights": {
+        "path": "best_models\\combined_prune25_5k_20261208\\model.pth",
+        "source": "logs\\combined-pruning-pilot-20261208\\training\\prune25\\model_step5000.pth",
+        "sha256": "5587623c83d9d893dbbb901177a1321513a1870de2ebfb284a8c5462f0476915",
+        "bytes": 15000321,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\combined_prune25_5k_20261208\\checkpoint.pt",
+        "source": "logs\\combined-pruning-pilot-20261208\\training\\prune25\\checkpoint_latest.pt",
+        "sha256": "8ec6750a163963d34f7ae3484ca1d9407486dc75807955eff96d8d2c4f6781f5",
+        "bytes": 563202486,
+        "storage": "hardlink"
+      }
+    }
+  },
+  "combined_prune25_55k_20261208": {
+    "notes": "25% pruned combined model after 50k additional placements (55k total); matched 99-game validation on seeds 117000-117002: 55 wins, 22 losses, 22 caps (71.4% decided win rate). Candidate snapshot; not an automatic promotion.",
+    "files": {
+      "weights": {
+        "path": "best_models\\combined_prune25_55k_20261208\\model.pth",
+        "source": "logs\\combined-pruning-prune25-50k-20261208\\model_final.pth",
+        "sha256": "8e3edbd3b9d22f797f7d7b51a1074ff43c2a70b46ff044dc316a18cb10324256",
+        "bytes": 15000072,
+        "storage": "hardlink"
+      },
+      "training_state": {
+        "path": "best_models\\combined_prune25_55k_20261208\\checkpoint.pt",
+        "source": "logs\\combined-pruning-prune25-50k-20261208\\checkpoint_latest.pt",
+        "sha256": "f4fabd7c0b10e7dfff040bdb8ce5527e031621fa810b07847aed90af2a07e836",
+        "bytes": 1011496296,
+        "storage": "hardlink"
+      }
+    }
+  }
+}

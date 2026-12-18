@@ -1,6 +1,6 @@
 import copy
 import unittest
-from scripts.run_final_validation import analyze,metrics
+from evaluation.run_final_validation import analyze,metrics
 
 
 class FinalValidationTests(unittest.TestCase):

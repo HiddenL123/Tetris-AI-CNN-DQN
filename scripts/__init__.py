@@ -1,1 +1,1 @@
-"""Local diagnostics, runnable with python -m scripts.<name>."""
+"""Compatibility launchers. Use curriculum, rl, evaluation, or tools for new code."""

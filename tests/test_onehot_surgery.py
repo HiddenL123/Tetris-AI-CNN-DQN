@@ -9,7 +9,7 @@ from tetris_ai.model import MultiplayerCNN,load_multiplayer_weights
 from tetris_ai.multiplayer import BattleMatch,scalar_features
 from tetris_ai.onehot_surgery import convert_weights,convert_full,EXPANDED
 from tetris_ai.dqn_pbt import branch_checkpoint
-from run_train import train,parser,save_weights
+from rl.run_train import train,parser,save_weights
 
 
 class OneHotSurgeryTests(unittest.TestCase):

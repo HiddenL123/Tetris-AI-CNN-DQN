@@ -22,6 +22,89 @@ def frame(piece=1,y=2,locked=None,hold=-1,queue=(0,1,2,3,4),x=3,rotation=0):
 
 
 class VisualClientTests(unittest.TestCase):
+    def test_read_only_fall_measurement_stops_at_queue_change(self):
+        from tools.jstris_visual import track_fall
+        image,config=frame()
+        env=environment(observe(image,config,np.zeros((20,10))),Mock(recovery_weight=1.,observation_version=4))
+        keyboard=Mock()
+        images=[image,frame(y=5)[0],frame(queue=(1,2,3,4,5))[0]]
+        with patch('tools.jstris_visual.screenshot',side_effect=images), \
+             patch('tools.jstris_visual.time.monotonic',side_effect=[0,0,.1,.3,.6,.7]), \
+             patch('builtins.print'):
+            result=track_fall(config,env,keyboard,None,3)
+        self.assertEqual(result['rows_per_second'],6.)
+        keyboard.tap.assert_not_called()
+
+    def test_gravity_blocks_previously_valid_horizontal_path(self):
+        import copy
+        from tetris_ai.visual_client import same_landing
+        locked=np.zeros((20,10),np.uint8)
+        locked[-1,2]=1
+        image,config=frame(locked=locked)
+        env=environment(observe(image,config,locked),Mock(recovery_weight=1.,observation_version=4))
+        predicted=copy.deepcopy(env)
+        predicted.play_moves(None,mode='realistic',move_seq=['a',' '])
+        self.assertTrue(same_landing(env,['a',' '],predicted))
+        env.current_pos=[3,20]
+        self.assertFalse(same_landing(env,['a',' '],predicted))
+
+    def test_client_profiles_and_stop(self):
+        from threading import Event
+        from tools.jstris_visual import check_client,check_stop
+        check_client('TETR.IO - Mozilla Firefox','tetrio')
+        check_client('Jstris','jstris')
+        for name in ('TETR.IO','Editor - Jstris','JstrisFake'):
+            with self.assertRaises(DetectionError):check_client(name,'jstris')
+        stop=Event()
+        stop.set()
+        with self.assertRaises(DetectionError):check_stop(stop)
+
+    def test_repeated_falls_keep_legal_route_and_cancel_on_auto_lock(self):
+        from tools.jstris_visual import execute_observed
+        image,config=frame()
+        model=Mock(recovery_weight=1.,observation_version=4)
+        model.batch_predict.side_effect=lambda states,device:np.zeros(len(states))
+        env=environment(observe(image,config,np.zeros((20,10))),model)
+        _,sequence,predicted=choose(env,model,allow_hold=False)
+        keyboard=Mock()
+        metrics={}
+        frames=[frame(y=row)[0] for row in (3,5,9)]
+        frames.append(frame(piece=0,queue=(1,2,3,4,5))[0])
+        with patch('tools.jstris_visual.screenshot',side_effect=frames):
+            _,cancelled,_,keys=execute_observed(config,env,sequence,predicted,model,keyboard,
+                                                drop_after=float('inf'),metrics=metrics)
+        self.assertTrue(cancelled)
+        self.assertEqual(keys,[])
+        self.assertEqual(metrics,dict(fall_rows=7,model_replans=0))
+        keyboard.tap.assert_not_called()
+        self.assertEqual(model.batch_predict.call_count,1)
+
+    def test_animation_retry_and_persistent_uncertainty(self):
+        from tools.jstris_visual import movement_frame
+        image,config=frame()
+        env=environment(observe(image,config,np.zeros((20,10))),Mock(recovery_weight=1.,observation_version=4))
+        bad=image.copy()
+        bad[228:240,:12]=160
+        keyboard=Mock()
+        with patch('tools.jstris_visual.screenshot',side_effect=[bad,image]):
+            self.assertEqual(movement_frame(config,env,0,0,keyboard).origin,(3,2))
+        with patch('tools.jstris_visual.screenshot',return_value=bad):
+            with self.assertRaises(DetectionError):movement_frame(config,env,0,0,keyboard)
+        keyboard.tap.assert_not_called()
+
+    def test_missed_horizontal_input_replans_from_measured_pose(self):
+        from tools.jstris_visual import execute_observed
+        image,config=frame()
+        model=Mock(recovery_weight=1.,observation_version=4)
+        model.batch_predict.side_effect=lambda states,device:np.zeros(len(states))
+        env=environment(observe(image,config,np.zeros((20,10))),model)
+        _,_,predicted=choose(env,model,allow_hold=False)
+        stats={}
+        with patch('tools.jstris_visual.screenshot',return_value=image):
+            _,_,_,keys=execute_observed(config,env,['a','a',' '],predicted,model,Mock(),metrics=stats)
+        self.assertEqual(keys,['a',' '])
+        self.assertEqual(stats['model_replans'],1)
+
     def test_falling_and_rotated_piece_pose_is_reconstructed(self):
         for piece in range(7):
             for rotation in (0,90,180,270):
@@ -32,39 +115,39 @@ class VisualClientTests(unittest.TestCase):
                 self.assertEqual(env.current_pos,[1,8]);self.assertEqual(env.current_rotation,rotation)
 
     def test_gravity_replans_and_automatic_lock_cancels_stale_keys(self):
-        from scripts.jstris_visual import execute_observed
+        from tools.jstris_visual import execute_observed
         image,config=frame();seen=observe(image,config,np.zeros((20,10)))
         model=Mock(recovery_weight=1.,observation_version=4)
         model.batch_predict.side_effect=lambda states,device:np.zeros(len(states))
         env=environment(seen,model)
         _,sequence,predicted=choose(env,model,allow_hold=False)
         falling,_=frame(y=7);keyboard=Mock()
-        with patch('scripts.jstris_visual.screenshot',return_value=falling):
+        with patch('tools.jstris_visual.screenshot',return_value=falling):
             _,cancelled,replans,executed=execute_observed(config,env,sequence,predicted,model,keyboard)
         self.assertFalse(cancelled);self.assertEqual(replans,1);self.assertEqual(executed,[' '])
         keyboard.tap.assert_called_once_with(' ')
         advanced,_=frame(piece=0,queue=(1,2,3,4,5));keyboard.reset_mock()
-        with patch('scripts.jstris_visual.screenshot',return_value=advanced):
+        with patch('tools.jstris_visual.screenshot',return_value=advanced):
             _,cancelled,_,executed=execute_observed(config,env,['a',' '],predicted,model,keyboard)
         self.assertTrue(cancelled);self.assertEqual(executed,[]);keyboard.tap.assert_not_called()
 
     def test_stable_observation_allows_vertical_gravity_motion(self):
-        from scripts.jstris_visual import stable
+        from tools.jstris_visual import stable
         first,config=frame(y=4);second,_=frame(y=5);config['screen_size']=list(first.shape[:2])
-        with patch('scripts.jstris_visual.screenshot',side_effect=[first,second]),patch('scripts.jstris_visual.time.sleep'):
+        with patch('tools.jstris_visual.screenshot',side_effect=[first,second]),patch('tools.jstris_visual.time.sleep'):
             result=stable(config,np.zeros((20,10)),1,Mock())
         self.assertEqual(result.origin,(3,5))
 
     def test_wait_for_queue_advance_sends_no_repeat_commands(self):
-        from scripts.jstris_visual import wait_for_advance
+        from tools.jstris_visual import wait_for_advance
         image,config=frame();config['screen_size']=list(image.shape[:2])
         seen=observe(image,config,np.zeros((20,10)))
         previous=Mock(queue=[0,1,2,3,4]);keyboard=Mock()
         result=(seen,-1,0,True)
-        with patch('scripts.jstris_visual.screenshot',return_value=image), \
-             patch('scripts.jstris_visual.read_queue',side_effect=[(0,1,2,3,4),(1,2,3,4,5),(1,2,3,4,5)]), \
-             patch('scripts.jstris_visual.reconcile_advance',return_value=result) as reconcile, \
-             patch('scripts.jstris_visual.time.sleep'):
+        with patch('tools.jstris_visual.screenshot',return_value=image), \
+             patch('tools.jstris_visual.read_queue',side_effect=[(0,1,2,3,4),(1,2,3,4,5),(1,2,3,4,5)]), \
+             patch('tools.jstris_visual.reconcile_advance',return_value=result) as reconcile, \
+             patch('tools.jstris_visual.time.sleep'):
             actual=wait_for_advance(config,previous,None,keyboard)
         self.assertIs(actual,result);self.assertEqual(reconcile.call_count,2)
         keyboard.tap.assert_not_called()
@@ -93,7 +176,7 @@ class VisualClientTests(unittest.TestCase):
 
     def test_timing_variation_preserves_ceiling_and_independent_rng(self):
         import random
-        from scripts.jstris_visual import sample_timing
+        from tools.jstris_visual import sample_timing
         before=random.getstate();rng=random.Random(12)
         timings=[sample_timing(rng,1.,150.,.2) for _ in range(100)]
         self.assertTrue(all(.12<=reaction<=.18 and 1.<=interval<=1.2 for reaction,interval in timings))
@@ -104,12 +187,12 @@ class VisualClientTests(unittest.TestCase):
         self.assertEqual(before,random.getstate())
 
     def test_keyboard_focus_guard_and_release_on_interrupt_without_real_input(self):
-        from scripts.jstris_visual import Keyboard
+        from tools.jstris_visual import Keyboard
         user=Mock();user.GetForegroundWindow.return_value=42;user.GetAsyncKeyState.return_value=0
         user.SendInput.return_value=1
         config=dict(window_rect=[0,0,800,600],keys={'a':'LEFT','d':'RIGHT','q':'Z','e':'UP','c':'C',' ':'SPACE'},
                     tap_seconds=.045,gap_seconds=.06)
-        with patch('scripts.jstris_visual.title',return_value='Jstris'),patch('scripts.jstris_visual.geometry',return_value=config['window_rect']):
+        with patch('tools.jstris_visual.title',return_value='Jstris'),patch('tools.jstris_visual.geometry',return_value=config['window_rect']):
             keyboard=Keyboard(user,42,config)
             user.GetForegroundWindow.return_value=43
             with self.assertRaises(DetectionError):keyboard.tap('a')

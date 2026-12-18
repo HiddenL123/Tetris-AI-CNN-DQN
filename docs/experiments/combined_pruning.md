@@ -20,13 +20,13 @@ Names describe requested reductions in selected widths; actual widths round up. 
 Prepare a new directory:
 
 ```powershell
-python -m scripts.prepare_pruning_pilot --output logs/combined-pruning-prepared-20261208
+python -m rl.experiments.prepare_pruning_pilot --output logs/combined-pruning-prepared-20261208
 ```
 
 Run sequential gameplay and recovery comparison:
 
 ```powershell
-python -m scripts.run_pruning_pilot --prepared logs/combined-pruning-prepared-20261208 --output logs/combined-pruning-pilot-20261208 --recover
+python -m rl.experiments.run_pruning_pilot --prepared logs/combined-pruning-prepared-20261208 --output logs/combined-pruning-pilot-20261208 --recover
 ```
 
 Omit `--recover` for raw evaluation only. Each of four raw variants faces the same33-game selection panel, seed116200, cap300, three profiles, three heuristics and four historical CNNs with swapped CNN seats. The output-identical raw control stands in for the original source.
