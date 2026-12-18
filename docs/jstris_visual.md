@@ -149,3 +149,20 @@ The legacy live solo environment still uses empty pending queues, zero opponent 
 All default external-client calibration profiles, session diagnostics, manual recordings and debug archives now live in the repository-root `client_data/` folder, which is ignored in its entirety. Training/evaluation outputs and the historical default model path under `logs/` are unchanged. Custom `--config` and `--output` arguments still override defaults.
 
 Close the panel and recorder before migrating. From the repository root run `python -m external_clients.client_paths` to preview recognized legacy files, then `python -m external_clients.client_paths --apply` to move them without changing their names or content. The command refuses existing destinations and symbolic links; it does not merge or overwrite data. It handles standard timestamped session directories/ZIPs, recordings directories and calibration JSON variants for both clients. Unrecognized files and all training runs remain untouched. If interrupted, check both folders; the command is not an all-or-nothing transaction. Move existing calibration before relaunching to avoid recalibrating. Retain the original legacy ignore patterns for any files left behind. Tests: `python -m unittest discover -s tests -p "test_client_paths.py" -v`.
+
+
+### Restricted placement search and verified practice garbage
+
+The existing engine search accepts `allow_soft_drop=False`. In this mode it explores lateral movements and rotations (including existing SRS kicks) and evaluates a hard drop from each reachable pose. This avoids discarding rotated placements merely because the unrestricted search retained a path with a soft drop. Hold candidates use the same restriction. The default training search, native ABI and model feature encoder remain unchanged; the restricted option uses the Python path. No new keyboard movements are enabled.
+
+The solo adapter uses the restricted enumeration. Debug `model_decision` records `search_mode=hard_drop_only` and rotation counts. The old excluded-softdrop count is null because the restricted search does not first enumerate and filter unrestricted candidates.
+
+For permitted local Jstris built-in-bot practice only, explicitly check **Practice garbage** in the panel, or pass `--practice-garbage` with the normal GUI command. Begin from an empty game. After a queue advance, the observer can reconcile an exact visible upward shift of the predicted locked board plus up to twelve newly inserted rows, each containing nine recognized gray cells and one hole. It also verifies the next active shape and hold, and the existing outer observer requires two consistent frames. Alternate landings are accepted only when their resulting observed state and tactical history agree. Already reconciled garbage remains occupied in the CNN's board input. The journal records `garbage_rows_received` and zero-based `garbage_holes`; a comparison against the pre-insertion prediction may differ as a result of the garbage shift rather than a wrong movement.
+
+This option is off by default; it is not for public rooms. It does not infer pending packets or their timing, read client internals, or remove focus, ambiguity, emergency-stop or explicit-arming checks. Unknown colors, lost hidden cells, unexplained changes, garbage shifts during a still-unverified active placement and out-of-scope timing/rules can still stop playback. Incoming meter and opponent board observations remain passive; they are not silently supplied as exact model context. No model weights or training runs are changed.
+
+Regression tests:
+```powershell
+python -m unittest discover -s tests -p "test_restricted_placement_search.py" -v
+python -m unittest discover -s tests -p "test_practice_garbage.py" -v
+```
