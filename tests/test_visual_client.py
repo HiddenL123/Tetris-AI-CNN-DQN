@@ -238,4 +238,43 @@ class VisualClientTests(unittest.TestCase):
         self.assertEqual(predicted.current_piece,obs.queue[0])
 
 
+class StartupTests(unittest.TestCase):
+    def test_gui_start_waits_for_calibrated_focus_without_f8(self):
+        from external_clients.jstris_visual import wait_for_session_window
+        user=Mock()
+        user.GetAsyncKeyState.return_value=0
+        user.GetForegroundWindow.side_effect=[42,43]
+        activity=Mock()
+        config=dict(window_rect=[0,0,800,600])
+        with patch('external_clients.jstris_visual.title',side_effect=['Editor','Jstris']), \
+             patch('external_clients.jstris_visual.geometry',return_value=config['window_rect']), \
+             patch('external_clients.jstris_visual.time.sleep'):
+            self.assertEqual(wait_for_session_window(user,config,'jstris',None,activity),43)
+        activity.assert_called()
+        self.assertFalse(any(call.args==(0x77,) for call in user.GetAsyncKeyState.call_args_list))
+        user.SendInput.assert_not_called()
+
+    def test_gui_start_emergency_stop_sends_no_input(self):
+        from external_clients.jstris_visual import wait_for_session_window
+        user=Mock()
+        user.GetAsyncKeyState.return_value=0x8000
+        with self.assertRaisesRegex(DetectionError,'F9/Escape'):
+            wait_for_session_window(user,{},'jstris',None)
+        user.SendInput.assert_not_called()
+
+    def test_initial_frame_retry_reports_uncertainty(self):
+        from external_clients.jstris_visual import stable
+        image,config=frame()
+        config['screen_size']=list(image.shape[:2])
+        bad=image.copy()
+        bad[228:240,:12]=160
+        activity=Mock()
+        with patch('external_clients.jstris_visual.screenshot',side_effect=[bad,image,image]), \
+             patch('external_clients.jstris_visual.time.sleep'):
+            seen=stable(config,np.zeros((20,10)),1,Mock(),activity=activity)
+        self.assertEqual(seen.piece,1)
+        activity.assert_called_once()
+        self.assertIn('row 20, column 1',activity.call_args.args[0])
+
+
 if __name__=='__main__':unittest.main()
