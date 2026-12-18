@@ -201,7 +201,8 @@ class Panel:
         """At most one short capture worker. Never share Tk objects with it."""
         if self.closing:
             return
-        if self.mode != 'calibrate' and not self.preview_inflight:
+        paused=getattr(self.defaults,'pause_passive_preview',False) and self.mode in ('play','inspect')
+        if not paused and self.mode != 'calibrate' and not self.preview_inflight:
             if self.path.is_file():
                 self.preview_inflight = True
                 generation, client, path = self.preview_generation, self.key, self.path
@@ -327,7 +328,7 @@ class Panel:
                         'reaction_ms': args.reaction_ms, 'max_pieces': args.max_pieces,
                         'practice_garbage': args.practice_garbage,
                         'model_preparation_seconds': args.prepared_model.timings,
-                    })
+                    }, record_video=not getattr(args,'debug_events_only',False),capture_backend=getattr(args,'capture_backend','pillow'))
                     report, activity = args.report, args.activity
                     def report_debug(seen):
                         debug.observation(seen)
@@ -339,7 +340,7 @@ class Panel:
                     args.activity = activity_debug
                     args.debug_event = debug.event
                     debug.start()
-                    self.events.put(('text', '\nDebug mode: recording masked session locally.\n'))
+                    self.events.put(('text', '\nDebug mode: '+('events and timings only; no video.' if getattr(args,'debug_events_only',False) else 'recording masked session locally.')+'\n'))
                 except Exception as error:
                     self.events.put(('text', f'\nDebug recording setup failed: {error}\n'))
             with redirect_stdout(Output(self.events, debug)):
@@ -388,7 +389,7 @@ class Panel:
             elif kind == 'preview':
                 self.preview_inflight = False
                 generation, frame, error = data
-                if generation != self.preview_generation or self.mode == 'calibrate' or self.closing:
+                if generation != self.preview_generation or self.mode == 'calibrate' or self.closing or (getattr(self.defaults,'pause_passive_preview',False) and self.mode in ('play','inspect')):
                     continue
                 if error is not None:
                     if not self.busy:
