@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from curriculum.guided import Guided, guided_loss, pack_demo
+from curriculum.guided import Guided, guided_loss, pack_demo, hardest_demo
 from curriculum.legacy.run_curriculum_v4 import ranking_loss
 
 
@@ -55,6 +55,47 @@ class GuidedTests(TestCase):
         first = cache.metrics()
         self.assertEqual(sum(first['draws'].values()),8)
         self.assertEqual(sum(n for k,n in first['draws'].items() if k.endswith('_finish')),2)
+        self.assertGreaterEqual(first['draws']['triple_finish'],1)
+        rng.setstate(state)
+        cache.update(Linear(),rng,args)
+        self.assertEqual(cache.metrics(),first)
+
+
+    def test_hard_root_selection_and_mode(self):
+        def sample(values,labels):
+            x = np.array(values,dtype=np.float32)
+            return (x,x,x),np.array(labels,dtype=bool)
+        easy = sample([3,1],[True,False])
+        hard = sample([1,4],[True,False])
+        all_valid = sample([0,4],[True,True])
+        model = Linear().train()
+        selected,gap = hardest_demo(model,[easy,all_valid,hard],'cpu',.12)
+        self.assertIs(selected,hard)
+        self.assertAlmostEqual(gap,1.62,places=5)
+        self.assertTrue(model.training)
+        self.assertIsNone(model.scale.grad)
+        model.eval()
+        selected,_ = hardest_demo(model,[easy,easy],'cpu',.12)
+        self.assertIs(selected,easy)
+        self.assertFalse(model.training)
+
+    def test_hard_sampling_preserves_finish_ratio_and_rng(self):
+        states = [([[0]],[i],[0]) for i in range(2)]
+        group = pack_demo(dict(paths=[[1,2,3]],depth=3,
+                               nodes=[dict(states=states,valid=[0]) for _ in range(3)]))
+        cache = Guided.__new__(Guided)
+        cache.groups = {name:[group] for name in ('triple','original','raised','donation','opening')}
+        cache.anchors = [(group['root'][0][0],np.array([1.,2.]))]*4
+        cache.draws,cache.losses = Counter(),[]
+        args = SimpleNamespace(device='cpu',margin=.12,anchor_weight=5.,
+                               hard_demo_pool=3,hard_demo_slots=2)
+        rng = random.Random(168)
+        state = rng.getstate()
+        cache.update(Linear(),rng,args)
+        first = cache.metrics()
+        self.assertEqual(first['draws']['hard_root_slots'],2)
+        self.assertEqual(sum(n for k,n in first['draws'].items() if k.endswith('_finish')),2)
+        self.assertEqual(sum(n for k,n in first['draws'].items() if not k.startswith('hard_')),8)
         self.assertGreaterEqual(first['draws']['triple_finish'],1)
         rng.setstate(state)
         cache.update(Linear(),rng,args)

@@ -45,6 +45,35 @@ def forward(model, samples, device):
     return model(*inputs).reshape(-1).split([len(x[1]) for x in samples])
 
 
+def hardest_demo(model, candidates, device, margin):
+    """Choose a bounded hard example by current ranking-margin violation.
+
+    Unknown actions are comparison alternatives, not proven tactical failures.
+    Inference is read-only: no gradients, dropout, or running-stat updates.
+    Ties retain the seeded proposal order.
+    """
+    training = model.training
+    try:
+        model.eval()
+        with torch.no_grad():
+            scores = forward(model,candidates,device)
+            violations = []
+            for q,(_,labels,*_) in zip(scores,candidates):
+                mask = torch.as_tensor(labels,device=device,dtype=torch.bool)
+                if not mask.any():
+                    raise ValueError('Missing certified action')
+                if not torch.isfinite(q).all():
+                    raise FloatingPointError('Nonfinite mining scores')
+                good = q[mask].max()
+                other = q[~mask].max() if (~mask).any() else good-margin
+                violations.append((margin+other-good).clamp_min(0))
+            values = torch.stack(violations).cpu().tolist()
+        index = max(range(len(values)),key=values.__getitem__)
+        return candidates[index],values[index]
+    finally:
+        model.train(training)
+
+
 def guided_loss(model, demos, anchors, device, margin, weight):
     # Candidate scores are independent across positions. Reduce per position
     # so a board with many moves does not receive additional weight.
@@ -118,6 +147,8 @@ class Guided:
                              anchor_weight=a.anchor_weight,counts={k:len(v) for k,v in self.groups.items()})
         if self.head is not None:
             self.settings.update(spatial_weight=self.spatial_weight,head_lr=a.head_lr)
+        if getattr(a,'hard_demo_pool',1)>1:
+            self.settings.update(hard_demo_pool=a.hard_demo_pool,hard_demo_slots=a.hard_demo_slots)
         self.draws = Counter()
         self.losses = []
 
@@ -136,12 +167,27 @@ class Guided:
         else:
             rng.shuffle(families)
         demos = []
-        for family,role in zip(families+['triple'],roles+['finish']):
+        mining_pool = getattr(a,'hard_demo_pool',1)
+        mining_slots = getattr(a,'hard_demo_slots',2)
+        mined = 0
+
+        def draw(family,role):
             group = rng.choice(self.groups[family])
-            if not group[role]:
-                role = 'root'
-            demos.append(rng.choice(group[role]))
-            self.draws[family+'_'+role]+=1
+            actual_role = role if group[role] else 'root'
+            return rng.choice(group[actual_role]),actual_role
+
+        for family,role in zip(families+['triple'],roles+['finish']):
+            if mining_pool>1 and mined<mining_slots and role=='root':
+                proposed = [draw(family,role) for _ in range(mining_pool)]
+                sample,gap = hardest_demo(model,[p[0] for p in proposed],a.device,a.margin)
+                actual_role = next(r for s,r in proposed if s is sample)
+                self.draws['hard_root_slots']+=1
+                self.draws['hard_root_margin_violations']+=int(gap>0)
+                mined+=1
+            else:
+                sample,actual_role = draw(family,role)
+            demos.append(sample)
+            self.draws[family+'_'+actual_role]+=1
         anchors = rng.sample(self.anchors,4)
         features = []
         if self.head is not None:

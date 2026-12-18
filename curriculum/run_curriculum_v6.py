@@ -357,6 +357,8 @@ def main():
     t.add_argument('--anchor-weight',type=float,default=5.,help='Multiplier on centered ordinary-play Smooth L1 loss in guided mode')
     t.add_argument('--spatial-weight',type=float,default=0.,help='Auxiliary future T-pivot cross entropy in guided mode (default off)')
     t.add_argument('--head-lr',type=float,default=3e-4,help='Learning rate of the optional training-only spatial head')
+    t.add_argument('--hard-demo-pool',type=int,default=1,help='Guided mode: candidate root samples per mined slot; 1 preserves uniform sampling')
+    t.add_argument('--hard-demo-slots',type=int,default=2,help='Number of the four root slots to mine each update (1–4)')
     for k,v in [('train-n',1000),('eval-n',200),('epochs',40),('updates',0),('batch',8),('report-every',1000)]: t.add_argument('--'+k,type=int,default=v)
     for k,v in [('rate',1e-5),('margin',.12),('root-probability',.5),('retention',0.)]: t.add_argument('--'+k,type=float,default=v)
     u=common('audit'); u.add_argument('--train-n',type=int,default=0); u.add_argument('--output',type=Path)
@@ -371,6 +373,9 @@ def main():
     if a.command=='train' and (not 0<=a.spatial_weight<float('inf') or (a.spatial_weight and
             (not a.guided_controls or not 0<a.head_lr<float('inf')))):
         p.error('Use a nonnegative finite spatial weight with guided controls and a positive head LR')
+    if a.command=='train' and (not 1<=a.hard_demo_pool<=8 or not 1<=a.hard_demo_slots<=4
+            or (a.hard_demo_pool>1 and not a.guided_controls)):
+        p.error('Hard mining requires guided controls, pool 1–8, slots 1–4')
     globals()[a.command](a)
 
 
