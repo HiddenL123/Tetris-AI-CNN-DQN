@@ -42,6 +42,7 @@ class LivePreviewTests(unittest.TestCase):
         self.assertEqual(seen.cells[19, 0], -2)
         self.assertEqual(seen.cells[18, 1], 3)
         self.assertEqual(seen.unknown_count, 1)
+        self.assertEqual(seen.first_unknown_rgb, (160,160,160))
         self.assertEqual(seen.queue, (0, 1, None, 3, 4))
         image[228:240, :12] = colors[1]
         self.assertEqual(preview_frame(image, config).unknown_count, 0)
