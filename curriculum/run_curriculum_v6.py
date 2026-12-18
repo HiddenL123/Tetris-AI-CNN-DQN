@@ -226,8 +226,14 @@ def train(a):
     if not a.resume and any(a.output.iterdir()): raise FileExistsError('Output is not empty; use --resume or new output')
     guided = None
     if getattr(a,'guided_controls',None):
-        from curriculum.guided import Guided
-        guided = Guided(a,bank,refs,model)
+        if getattr(a,'flexible_app',False):
+            from curriculum.flexible import Flexible
+            guided = Flexible(a,bank,refs,model)
+            eligible=[ref for group in guided.groups.values() for ref in group]
+            tr_eval=choose(eligible,min(len(eligible),a.eval_n),a.seed+2)
+        else:
+            from curriculum.guided import Guided
+            guided = Guided(a,bank,refs,model)
         settings['guided'] = guided.settings
     head = guided.head if guided else None
     if head is not None:
@@ -239,11 +245,17 @@ def train(a):
         model.load_state_dict(ck['model']); opt.load_state_dict(ck['optimizer']); rng.setstate(ck['rng']); torch.set_rng_state(ck['torch_rng']);
         if a.device=='cuda': torch.cuda.set_rng_state_all(ck['cuda_rng'])
         start=ck['step']; history=ck['history']; best=ck['best']
+        if getattr(a,'flexible_app',False): guided.restore_report(history)
     atomic_json(a.output/'config.json',settings)
     updates=a.updates or max(1,round(a.epochs*len(refs)/a.batch)); window=[]
     if updates<start: raise ValueError('Target updates below resumed step')
     priority=getattr(a,'selection_priority','safe')
-    best=max((selection_key(r,priority) for r in history),default=None)
+    def checkpoint_key(rec):
+        if getattr(a,'flexible_app',False):
+            v=rec['flexible']['validation']
+            return (v['app_safe_success'],rec['validation']['safe_success'],v['actual_app'])
+        return selection_key(rec,priority)
+    best=max((checkpoint_key(r) for r in history),default=None)
     started=time.monotonic(); last_report=start
     def status(step,phase):
         atomic_json(a.output/'status.json',dict(pid=os.getpid(),phase=phase,step=step,target_updates=updates,
@@ -258,7 +270,7 @@ def train(a):
         model.eval(); rec=dict(step=step,root_draws_per_puzzle=step*a.batch*(1-a.retention)/len(refs),loss=sum(window)/len(window) if window else None)
         if guided:
             rec['guided'] = guided.metrics()
-            if getattr(a,'trajectory_mode',False):
+            if getattr(a,'trajectory_mode',False) or getattr(a,'flexible_app',False):
                 rec.pop('root_draws_per_puzzle')
                 rec['trajectory_mode'] = True
             else:
@@ -266,6 +278,8 @@ def train(a):
         window.clear()
         with torch.inference_mode():
             rec['train']=aggregate(bank,tr_eval,model,a.device); rec['validation']=aggregate(bank,val,model,a.device); rec['controls']=aggregate(bank,cv,model,a.device,True)
+        if getattr(a,'flexible_app',False):
+            rec['flexible']=guided.report(model,a,cv,val)
         for name in ('train','validation'):
             for metric in ('success','safe_success','known_first'):
                 rec[name][metric+'_count']=round(rec[name][metric]*rec[name]['n'])
@@ -278,7 +292,7 @@ def train(a):
                 old=read_json(previous)
                 details['validation_changes']=transitions(old['validation']['per_puzzle'],details['validation']['per_puzzle'])
             atomic_json(a.output/f'diagnostics_update{step}.json',details); atomic_json(previous,details)
-        history.append(rec); key=selection_key(rec,priority)
+        history.append(rec); key=checkpoint_key(rec)
         if best is None or key>tuple(best):
             best=key; weight_save(a.output/'model_best.pth',model); atomic_json(a.output/'selected.json',dict(step=step,key=key))
         weight_save(a.output/f'model_update{step}.pth',model)
@@ -293,6 +307,9 @@ def train(a):
                             ('best_natural_safe',lambda r:selection_key(r,'safe')),
                             ('best_external',lambda r:tuple(r['train'][k] for k in ('success','safe_success','known_first')))]:
             chosen=max(history,key=key_fn); references[name]=dict(step=chosen['step'],path=f"model_update{chosen['step']}.pth",key=key_fn(chosen))
+        if getattr(a,'flexible_app',False):
+            chosen=max(history,key=checkpoint_key)
+            references['best_app']=dict(step=chosen['step'],path=f"model_update{chosen['step']}.pth",key=checkpoint_key(chosen))
         references['latest']=dict(step=step,path=f'model_update{step}.pth')
         atomic_json(a.output/'checkpoint_references.json',references)
         last_report=step;status(step,'training' if step<updates else 'complete')
@@ -364,6 +381,11 @@ def main():
     t.add_argument('--hard-demo-pool',type=int,default=1,help='Guided mode: candidate root samples per mined slot; 1 preserves uniform sampling')
     t.add_argument('--hard-demo-slots',type=int,default=2,help='Number of the four root slots to mine each update (1–4; ignored in trajectory mode)')
     t.add_argument('--trajectory-mode',action='store_true',help='Train all prefixes of one complete certified path per update; family-balanced teacher forcing')
+    t.add_argument('--flexible-app',action='store_true',help='APP-equivalent complete trajectories with bounded alternative rollouts')
+    t.add_argument('--app-tolerance',type=float,default=.05)
+    t.add_argument('--flex-probes',type=int,default=2,help='Maximum alternative rollout probes per trajectory')
+    t.add_argument('--flex-calibration',type=int,default=20,help='Fixed calibration roots per setup category')
+    t.add_argument('--unknown-weight',type=float,default=2.,help='Centered frozen score preservation on uncertified moves')
     for k,v in [('train-n',1000),('eval-n',200),('epochs',40),('updates',0),('batch',8),('report-every',1000)]: t.add_argument('--'+k,type=int,default=v)
     for k,v in [('rate',1e-5),('margin',.12),('root-probability',.5),('retention',0.)]: t.add_argument('--'+k,type=float,default=v)
     u=common('audit'); u.add_argument('--train-n',type=int,default=0); u.add_argument('--output',type=Path)
@@ -383,6 +405,11 @@ def main():
         p.error('Hard mining requires guided controls, pool 1–8, slots 1–4')
     if a.command=='train' and a.trajectory_mode and (not a.guided_controls or a.spatial_weight):
         p.error('Trajectory mode requires guided controls and no spatial auxiliary head')
+    if a.command=='train' and a.flexible_app and (not a.guided_controls or a.trajectory_mode
+            or a.spatial_weight or a.retention or a.hard_demo_pool!=1
+            or not 0<=a.app_tolerance<=1 or not 1<=a.flex_probes<=8
+            or a.flex_calibration<1 or not 0<=a.unknown_weight<float('inf')):
+        p.error('Flexible APP requires guided controls, no legacy trajectory/spatial/retention/mining mode, and valid flexible parameters')
     globals()[a.command](a)
 
 
