@@ -295,7 +295,7 @@ class Panel:
                 messagebox.showerror('Check settings', str(error))
                 return
         if mode == 'play' and not messagebox.askokcancel('Arm solo playback',
-                f'Allow keyboard input for up to {args.max_pieces} pieces in {self.client.get()}?\n'
+                f'Allow keyboard input for up to {args.max_pieces} pieces in {self.client.get()}?\n'+
                 ('Use only permitted local built-in-bot practice; never public rooms. ' if args.practice_garbage else 'Use only permitted solo practice. ')+
                 'Verify calibration first. F9 stops playback.',
                 default='cancel'):
