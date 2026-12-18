@@ -56,6 +56,9 @@ def safe_emit(audit,kind,payload):
     if audit is not None:
         try:
             audit(kind,**payload())
-        except Exception:
-            # The logger itself may have failed; never retry input or replan.
-            pass
+        except Exception as error:
+            # Report a serialization failure if the event sink is still usable.
+            try:
+                audit('audit_error', original_event=kind, message=str(error))
+            except Exception:
+                pass
