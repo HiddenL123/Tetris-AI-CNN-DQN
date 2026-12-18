@@ -35,6 +35,8 @@ class Panel:
         self.stop = Event()
         self.busy = self.closing = False
         self.preview_inflight = False
+        self.mode = None
+        self.last_activity = 'Idle'
         self.preview_generation = 0
         self.fields = {}
         self.controls = []
@@ -69,7 +71,7 @@ class Panel:
         browse = ttk.Button(body, text='Browse...', command=self.browse)
         browse.grid(row=2, column=2, padx=(8, 0))
         self.controls.append(browse)
-        ttk.Label(body, text='Preview is automatic and read-only when the calibrated game is focused.\n'
+        ttk.Label(body, text='Preview reads calibrated screen regions even without game focus.\n'
                   'For playback: fresh empty solo board, five previews, ghost off.\n'
                   'Arm, focus the game, press F8. F9 or Esc stops input.').grid(
                       row=6, column=0, columnspan=3, sticky='w', pady=12)
@@ -92,6 +94,9 @@ class Panel:
         self.canvas.pack()
         self.info = tk.StringVar()
         ttk.Label(side, textvariable=self.info, font=('Consolas', 10), wraplength=255).pack(anchor='w', pady=10)
+        self.activity = tk.StringVar(value='Idle / input disarmed')
+        ttk.Label(side, text='Session activity', font=('Segoe UI', 10, 'bold')).pack(anchor='w')
+        ttk.Label(side, textvariable=self.activity, wraplength=255).pack(anchor='w', pady=(4, 10))
         self.draw(None)
         root.after(50, self.poll)
         root.after(100, self.preview_tick)
@@ -150,13 +155,14 @@ class Panel:
         """At most one short capture worker. Never share Tk objects with it."""
         if self.closing:
             return
-        if not self.busy and not self.preview_inflight:
+        if self.mode != 'calibrate' and not self.preview_inflight:
             if self.path.is_file():
                 self.preview_inflight = True
                 generation, client, path = self.preview_generation, self.key, self.path
                 Thread(target=self.preview_worker, args=(generation, client, path), daemon=True).start()
             else:
-                self.status.set('Needs calibration')
+                if not self.busy:
+                    self.status.set('Needs calibration')
                 self.info.set('Calibrate to enable automatic preview')
         self.root.after(150, self.preview_tick)
 
@@ -204,6 +210,8 @@ class Panel:
                 default='cancel'):
             return
         self.preview_generation += 1  # discard any in-flight preview when mode changes
+        self.mode = mode
+        self.activity.set({'play': 'Armed; waiting for F8', 'inspect': 'Inspecting; waiting for F8', 'calibrate': 'Calibrating'}[mode])
         self.stop.clear()
         args.stop = self.stop
         args.report = lambda seen: self.events.put(('board', seen))
@@ -225,8 +233,10 @@ class Panel:
         while not self.events.empty():
             kind, data = self.events.get()
             if kind == 'done':
+                self.mode = None
                 self.set_busy(False)
                 self.status.set('Disarmed')
+                self.activity.set('Idle / input disarmed')
                 self.change_client()
                 if self.closing:
                     self.root.destroy()
@@ -234,17 +244,26 @@ class Panel:
             elif kind == 'preview':
                 self.preview_inflight = False
                 generation, frame, error = data
-                if generation != self.preview_generation or self.busy or self.closing:
+                if generation != self.preview_generation or self.mode == 'calibrate' or self.closing:
                     continue
                 if error is not None:
-                    self.status.set('Preview waiting')
+                    if not self.busy:
+                        self.status.set('Preview waiting')
                     self.info.set(f'{error}\nRetrying automatically\nBoard shows last valid frame')
                 else:
-                    self.status.set('Live / Disarmed')
+                    if not self.busy:
+                        self.status.set('Live / Disarmed')
                     self.draw_preview(frame)
             elif kind == 'board':
                 self.draw(data)
+                if self.mode == 'play':
+                    self.activity.set('Verified observation / processing placement')
+                elif self.mode == 'inspect':
+                    self.activity.set('Verified read-only observation')
             else:
+                line = data.strip()
+                if line.startswith(('PAUSED:', 'Stopped:', 'Waiting for queue change', 'Lock ', 'Queue changed', 'Placement cap reached')):
+                    self.activity.set(line[:220])
                 self.log.configure(state='normal')
                 self.log.insert('end', data)
                 self.log.see('end')
