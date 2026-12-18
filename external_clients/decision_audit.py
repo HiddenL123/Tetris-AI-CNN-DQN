@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def decision_payload(env,model,entries,values,selected,predicted,total,stage):
+def decision_payload(env,model,entries,values,selected,predicted,total,stage,search_mode='legacy_filtered'):
     action,state_and_path=entries[selected]
     state,path=state_and_path
     def move(a,seq):
@@ -10,7 +10,7 @@ def decision_payload(env,model,entries,values,selected,predicted,total,stage):
                     use_hold=bool(a[2]),last_move=a[3],sequence=list(seq))
     def score(v):
         return float(v) if np.isfinite(v) else None
-    return dict(stage=stage,
+    return dict(stage=stage,search_mode=search_mode,
                 model_class=type(model).__name__,
                 architecture=getattr(model,'architecture',None),
                 observation_version=env.observation_version,
@@ -23,7 +23,8 @@ def decision_payload(env,model,entries,values,selected,predicted,total,stage):
                 hold_used=bool(env.hold_used),
                 candidate_count_before_filter=int(total),
                 candidate_count_scored=len(entries),
-                excluded_softdrop=int(total-len(entries)),
+                excluded_softdrop=(None if search_mode=='hard_drop_only' else int(total-len(entries))),
+                evaluated_rotations={str(r):sum(int(a[1])==r for a,_ in entries) for r in (0,90,180,270)},
                 selected_index=int(selected),
                 selected_move=move(action,path),
                 selected_score=score(values[selected]),
