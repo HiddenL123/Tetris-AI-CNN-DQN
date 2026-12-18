@@ -60,7 +60,7 @@ Use the same DQN weights for both sides and add `--beam-depth 3` to watch the le
 
 Each model has per-game clear counts on screen and in the final terminal summary: singles, doubles, triples, Tetrises, full T-spin singles/doubles/triples, and separate mini clears. Categories are exclusive and use the engine's attack/spin classification. Candidate search and animation previews never increment the live counts. The reusable `ClearCounts` helper is ready for later training integration; training charts are unchanged.
 
-Open the Windows [Jstris and TETR.IO solo panel](docs/jstris_visual.md) with `python -m external_clients.jstris_visual --gui`. It supports separate calibrations, read-only gravity tracking and bounded, explicitly armed playback. Both clients need live verification.
+Open the Windows [Jstris and TETR.IO solo panel](docs/jstris_visual.md) with `python -m external_clients.jstris_visual --gui`. It supports separate calibrations, read-only gravity tracking and bounded, explicitly armed playback. Both clients need live verification. Local calibration profiles and diagnostics are stored in ignored `client_data/`, separate from training `logs/`. See the linked client documentation for migrating earlier captures and settings.
 
 The opt-in [combined champion pruning pilot](docs/experiments/combined_pruning.md) preserves both trained branches, compares physically smaller copies, and uses a matched unpruned recovery control.
 
@@ -82,6 +82,7 @@ The opt-in [combined champion pruning pilot](docs/experiments/combined_pruning.m
 | `docs/`                       | Training design, experiment details and performance/build instructions    |
 | `archive/`                    | Historical reference material                                             |
 | `logs/`                       | Weights, full checkpoints and TensorBoard events; ignored by Git          |
+| `client_data/`                | Private external-client calibration, captures and debug ZIPs; ignored by Git |
 | `AGENTS.md`                   | Instructions for future coding agents                                     |
 
 ## Setup
