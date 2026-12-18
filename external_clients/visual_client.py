@@ -53,7 +53,7 @@ def piece_in_box(image,rect,empty_allowed=False,client=None):
     return piece
 
 
-def board_cells(image,rect,client=None):
+def board_cells(image,rect,client=None,*,allow_garbage=False):
     patch=crop(image,rect);height,width=patch.shape[:2]
     if client == 'jstris':
         cells=jstris_palette.classify_board(patch)
@@ -61,7 +61,7 @@ def board_cells(image,rect,client=None):
         if len(unclear):
             row,col=unclear[0]
             raise DetectionError(f'Uncertain cell row {row+1}, column {col+1}; overlay or unsupported appearance')
-        if np.any(cells == jstris_palette.GARBAGE):
+        if not allow_garbage and np.any(cells == jstris_palette.GARBAGE):
             raise DetectionError('Gray garbage detected; live input supports fresh solo practice only')
         # Ghost cells are visual guides, not occupied cells. The normal solo
         # legal-state, queue, focus and lock-history checks still apply.
@@ -96,6 +96,8 @@ class Observation:
     hold: int
     queue: tuple
     rotation: int=0
+    garbage_rows_received: int=0
+    garbage_holes: tuple=()
 
     def signature(self):
         return (self.board.tobytes(),self.piece,self.origin,self.hold,self.queue,self.rotation)
@@ -124,12 +126,18 @@ def locate_piece(cells,locked,piece,rotation=0):
     return matches[0]
 
 
+def practice_garbage_enabled(config):
+    return config.get('client')=='jstris' and config.get('practice_garbage') is True
+
+
 def observe(image,config,locked,expected_piece=None,expected_rotation=0):
-    cells=board_cells(image,config['board'],client=config.get('client'));occupied=cells>=0
+    cells=board_cells(image,config['board'],client=config.get('client'),allow_garbage=practice_garbage_enabled(config));occupied=cells>=0
     locked=np.asarray(locked,dtype=bool)
     if locked.shape!=(20,10):raise DetectionError('Expected a 20x10 locked board')
     if np.any(locked & ~occupied):raise DetectionError('Locked board mismatch; restart from an empty game')
     active=occupied & ~locked
+    if np.any(cells[active]==jstris_palette.GARBAGE):
+        raise DetectionError('Unreconciled garbage in the current piece observation')
     colors=np.unique(cells[active])
     if expected_piece is None:
         if not np.any(locked) and (np.count_nonzero(active)>4 or len(colors)>1):
@@ -206,6 +214,8 @@ def reconcile_advance(image,config,previous,predicted=None):
     if queue[:4]!=tuple(previous.queue[1:]):
         raise DetectionError('Queue changed by more than one known piece or game reset; cannot infer current piece safely')
     current=previous.queue[0]
+    if practice_garbage_enabled(config):
+        return reconcile_practice_advance(image,config,previous,predicted,queue,current)
     if predicted is not None:
         try:
             observation=observe(image,config,np.asarray(predicted.board[2:]),current)
@@ -230,3 +240,51 @@ def reconcile_advance(image,config,previous,predicted=None):
     if not outcomes:raise DetectionError('New queue observed, but board is not a recognizable legal placement')
     if len(set(outcomes))!=1:raise DetectionError('New board has ambiguous combo/spin history; input remains paused')
     return observation,outcomes[0][0],outcomes[0][1],True
+
+
+def reconcile_practice_advance(image,config,previous,predicted,queue,current):
+    """Practice-only lock verification with visible gray rows; no packet guesses.
+
+    A shift must preserve the predicted occupancy, not lose hidden cells,
+    have exactly one hole per newly visible gray row, and leave exactly the
+    observed next active piece. The outer loop requires two matching frames.
+    """
+    from .garbage_observation import visible_insertions
+    cells=board_cells(image,config['board'],client='jstris',allow_garbage=True)
+    hold=piece_in_box(image,config['hold'],empty_allowed=True,client='jstris')
+    if hold!=previous.held_piece:
+        raise DetectionError('Unexpected hold change during placement')
+
+    def matching(board):
+        for locked,shift in visible_insertions(board,cells,garbage_id=jstris_palette.GARBAGE):
+            try:origin=locate_piece(cells,locked,current)
+            except DetectionError:continue
+            yield Observation(locked.astype(np.uint8),current,origin,hold,queue,
+                              garbage_rows_received=shift.rows,garbage_holes=shift.holes)
+
+    if predicted is not None and not predicted.game_over and not any(any(row) for row in predicted.board[:2]):
+        matches=list(matching(predicted.board[2:]))
+        if len(matches)==1:
+            return matches[0],predicted.combo,predicted.back_to_back,False
+        if len(matches)>1:
+            raise DetectionError('Ambiguous garbage shift; input remains paused')
+
+    # Preserve the existing alternate-landing verification, but only accept
+    # a single observed board, active pose, garbage shift and tactical state.
+    outcomes={}
+    for action,(state,sequence) in previous.get_next_states(include_hold=False).items():
+        matches=list(matching(state[0]))
+        if not matches:continue
+        actual=copy.deepcopy(previous)
+        actual.play_moves(action,mode='realistic',move_seq=sequence)
+        if actual.game_over or any(any(row) for row in actual.board[:2]):
+            continue
+        if not np.array_equal(actual.board[2:],state[0]):
+            continue
+        for seen in matches:
+            key=(seen.board.tobytes(),seen.origin,seen.garbage_rows_received,
+                 seen.garbage_holes,actual.combo,actual.back_to_back)
+            outcomes[key]=(seen,actual.combo,actual.back_to_back,True)
+    if len(outcomes)!=1:
+        raise DetectionError('Observed lock/garbage shift is unexplained or ambiguous; input remains paused')
+    return next(iter(outcomes.values()))
