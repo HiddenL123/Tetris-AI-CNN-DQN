@@ -63,3 +63,35 @@ def infer_garbage_shift(before, after, max_rows=12):
         else:
             matches.append(GarbageShift(n, tuple(holes)))
     return matches[0] if len(matches) == 1 else None
+
+
+def reconcile_observed_lock(before, placed_cells, piece, after, max_rows=12):
+    """Offline diagnostic for an already-observed lock, clears, then insertion.
+
+    Inputs are two separated locked boards in the existing -1/0..6/7
+    convention and four independently observed landing cells (row,column).
+    Does not infer a landing, send input, or recover a live session.
+    Return None if the observed transition is not uniquely explained.
+    """
+    before, after = np.asarray(before), np.asarray(after)
+    if before.shape!=(20,10) or after.shape!=(20,10):
+        raise ValueError('Expected 20x10 locked boards')
+    if not np.isin(before,range(-1,8)).all() or not np.isin(after,range(-1,8)).all():
+        raise ValueError('Unknown cell label')
+    if type(piece) is not int or not 0<=piece<=6:
+        raise ValueError('Expected observed piece identity')
+    cells = list(placed_cells)
+    if len(cells)!=4 or len(set(map(tuple,cells)))!=4:
+        raise ValueError('Expected four observed landing cells')
+    placed = before.copy()
+    for r,c in cells:
+        if not 0<=r<20 or not 0<=c<10 or placed[r,c]!=-1:
+            return None
+        placed[r,c]=piece
+    full=np.all(placed!=-1,axis=1)
+    lines=int(full.sum())
+    if lines>4:return None
+    cleared=np.vstack((np.full((lines,10),-1,dtype=placed.dtype),placed[~full]))
+    shift=infer_garbage_shift(cleared,after,max_rows)
+    return None if shift is None else {'cleared_lines':lines,'inserted_rows':shift.rows,
+                                       'holes':shift.holes}
