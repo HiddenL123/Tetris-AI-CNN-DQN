@@ -1,5 +1,6 @@
-"""Windows control panel. Only the worker touches the client, only Tk draws."""
+"""Windows solo panel with automatic, independent, read-only board preview."""
 import copy
+import json
 from contextlib import redirect_stdout
 from pathlib import Path
 from queue import SimpleQueue
@@ -8,8 +9,11 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from tetris_ai.tetris import TETROMINOS
-from external_clients.visual_client import PIECE_NAMES
-from external_clients.jstris_visual import CLIENTS, windows
+from .visual_client import PIECE_NAMES
+from .jstris_visual import CLIENTS, windows
+from .live_preview import capture_preview
+
+COLORS = ['#41d9ec', '#bc83ff', '#ffac55', '#629afa', '#ff6972', '#66d491', '#f8d460']
 
 
 class Output:
@@ -30,9 +34,11 @@ class Panel:
         self.events = SimpleQueue()
         self.stop = Event()
         self.busy = self.closing = False
+        self.preview_inflight = False
+        self.preview_generation = 0
         self.fields = {}
         self.controls = []
-        root.title('Solo practice  /  Visual pilot')
+        root.title('Solo practice / Live visual pilot')
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
@@ -42,8 +48,7 @@ class Panel:
         body.rowconfigure(9, weight=1)
         ttk.Label(body, text='Solo practice', font=('Segoe UI', 18, 'bold')).grid(row=0, column=0, columnspan=2, sticky='w')
         self.status = tk.StringVar(value='Disarmed')
-        ttk.Label(body, textvariable=self.status, foreground='#12665d',
-                  font=('Segoe UI', 11, 'bold')).grid(row=0, column=2, sticky='e')
+        ttk.Label(body, textvariable=self.status, foreground='#12665d', font=('Segoe UI', 11, 'bold')).grid(row=0, column=2, sticky='e')
         self.client = ttk.Combobox(body, values=list(CLIENTS.values()), state='readonly', width=14)
         self.client.set(CLIENTS[defaults.client])
         self.client.grid(row=1, column=0, sticky='w', pady=10)
@@ -51,107 +56,160 @@ class Panel:
         self.profile = tk.StringVar()
         ttk.Label(body, textvariable=self.profile).grid(row=1, column=1, columnspan=2, sticky='w')
         self.change_client()
-        for i, (key, label) in enumerate([('model','Model weights'), ('pps','Max pieces / s'),
-                                          ('reaction_ms','Reaction (ms)'), ('max_pieces','Piece limit')], 2):
+        for i, (key, label) in enumerate([('model', 'Model weights'), ('pps', 'Max pieces / s'),
+                                          ('reaction_ms', 'Reaction (ms)'), ('max_pieces', 'Piece limit')], 2):
             ttk.Label(body, text=label).grid(row=i, column=0, sticky='w', pady=4)
             value = tk.StringVar(value=str(getattr(defaults, key)))
             self.fields[key] = value
-            entry = ttk.Entry(body, textvariable=value, width=40 if key=='model' else 12)
-            entry.grid(row=i, column=1, sticky='ew' if key=='model' else 'w', pady=4)
+            entry = ttk.Entry(body, textvariable=value, width=40 if key == 'model' else 12)
+            entry.grid(row=i, column=1, sticky='ew' if key == 'model' else 'w', pady=4)
             self.controls.append(entry)
-            if key=='model':
+            if key == 'model':
                 entry.xview_moveto(1)
         browse = ttk.Button(body, text='Browse...', command=self.browse)
-        browse.grid(row=2, column=2, padx=(8,0))
+        browse.grid(row=2, column=2, padx=(8, 0))
         self.controls.append(browse)
-        ttk.Label(body, text='Fresh empty solo board  /  Five previews  /  Ghost off\n'
-                  'Focus the game and press F8 to begin. F9 or Esc stops input.').grid(
+        ttk.Label(body, text='Preview is automatic and read-only when the calibrated game is focused.\n'
+                  'For playback: fresh empty solo board, five previews, ghost off.\n'
+                  'Arm, focus the game, press F8. F9 or Esc stops input.').grid(
                       row=6, column=0, columnspan=3, sticky='w', pady=12)
         actions = ttk.Frame(body)
         actions.grid(row=7, column=0, columnspan=3, sticky='ew')
-        for mode, label in [('calibrate','1   Calibrate'), ('inspect','2   Inspect'), ('play','3   Arm playback')]:
-            button = ttk.Button(actions, text=label, command=lambda m=mode:self.start(m))
-            button.pack(side='left', padx=(0,8))
+        for mode, label in [('calibrate', 'Calibrate'), ('inspect', 'Detailed inspect'), ('play', 'Arm playback')]:
+            button = ttk.Button(actions, text=label, command=lambda m=mode: self.start(m))
+            button.pack(side='left', padx=(0, 8))
             self.controls.append(button)
         self.cancel = ttk.Button(actions, text='Stop', command=self.stop.set, state='disabled')
         self.cancel.pack(side='right')
-        ttk.Label(body, text='Session log', font=('Segoe UI', 10, 'bold')).grid(row=8, column=0, sticky='w', pady=(16,4))
+        ttk.Label(body, text='Session log', font=('Segoe UI', 10, 'bold')).grid(row=8, column=0, sticky='w', pady=(16, 4))
         self.log = tk.Text(body, width=62, height=10, wrap='word', state='disabled',
                            bg='#142135', fg='#dce8f5', relief='flat', padx=10, pady=8)
         self.log.grid(row=9, column=0, columnspan=3, sticky='nsew')
-        side = ttk.Frame(body, padding=(22,0,0,0))
+        side = ttk.Frame(body, padding=(22, 0, 0, 0))
         side.grid(row=0, column=3, rowspan=10, sticky='n')
-        ttk.Label(side, text='Detected board', font=('Segoe UI', 11, 'bold')).pack(anchor='w', pady=(4,10))
+        ttk.Label(side, text='Detected board', font=('Segoe UI', 11, 'bold')).pack(anchor='w', pady=(4, 10))
         self.canvas = tk.Canvas(side, width=180, height=360, bg='#101a2b', highlightthickness=0)
         self.canvas.pack()
         self.info = tk.StringVar()
-        ttk.Label(side, textvariable=self.info, font=('Consolas', 10)).pack(anchor='w', pady=10)
+        ttk.Label(side, textvariable=self.info, font=('Consolas', 10), wraplength=255).pack(anchor='w', pady=10)
         self.draw(None)
         root.after(50, self.poll)
+        root.after(100, self.preview_tick)
 
     def change_client(self, event=None):
         self.key = list(CLIENTS)[self.client.current()]
-        self.path = self.defaults.config if self.key==self.defaults.client else Path(f'logs/{self.key}-calibration.json')
+        self.path = self.defaults.config if self.key == self.defaults.client else Path(f'logs/{self.key}-calibration.json')
         self.profile.set(f'{self.path.name}   /   ' + ('Saved' if self.path.is_file() else 'Needs calibration'))
         if event:
+            self.preview_generation += 1
             self.draw(None)
 
     def browse(self):
-        path = filedialog.askopenfilename(filetypes=[('Model weights','*.pth'), ('All files','*')])
+        path = filedialog.askopenfilename(filetypes=[('Model weights', '*.pth'), ('All files', '*')])
         if path:
             self.fields['model'].set(path)
             self.controls[0].xview_moveto(1)
 
     def draw(self, seen):
-        colors = ['#41d9ec','#bc83ff','#ffac55','#629afa','#ff6972','#66d491','#f8d460']
+        """Verified gameplay state, used only by the existing strict adapter."""
         self.canvas.delete('all')
         self.info.set('Awaiting observation')
         active = set()
         if seen is not None:
-            x,y = seen.origin
-            active = {(x+dx,y+dy-2) for dx,dy in TETROMINOS[seen.piece][seen.rotation]}
-            hold = '-' if seen.hold==-1 else PIECE_NAMES[seen.hold]
+            x, y = seen.origin
+            active = {(x + dx, y + dy - 2) for dx, dy in TETROMINOS[seen.piece][seen.rotation]}
+            hold = '-' if seen.hold == -1 else PIECE_NAMES[seen.hold]
             queue = ' '.join(PIECE_NAMES[i] for i in seen.queue)
-            self.info.set(f'Piece {PIECE_NAMES[seen.piece]}   Hold {hold}\nNext  {queue}\nX {x}   Y {y}   Rot {seen.rotation}')
+            self.info.set(f'Verified piece {PIECE_NAMES[seen.piece]}   Hold {hold}\nNext {queue}\nX {x}  Y {y}  Rot {seen.rotation}')
         for r in range(20):
             for c in range(10):
                 fill = '#1e3047'
-                if (c,r) in active:fill = colors[seen.piece]
-                elif seen is not None and seen.board[r,c]:fill = '#92a5bd'
-                self.canvas.create_rectangle(c*18+1,r*18+1,c*18+17,r*18+17,fill=fill,outline='')
+                if (c, r) in active:
+                    fill = COLORS[seen.piece]
+                elif seen is not None and seen.board[r, c]:
+                    fill = '#92a5bd'
+                self.canvas.create_rectangle(c*18+1, r*18+1, c*18+17, r*18+17, fill=fill, outline='')
+
+    def draw_preview(self, frame):
+        """Render observations even when active piece/locked history is ambiguous."""
+        self.canvas.delete('all')
+        for r in range(20):
+            for c in range(10):
+                label = int(frame.cells[r, c])
+                fill = COLORS[label] if label >= 0 else ('#1e3047' if label == -1 else '#a38b61')
+                self.canvas.create_rectangle(c*18+1, r*18+1, c*18+17, r*18+17, fill=fill, outline='')
+        def name(i):
+            return '?' if i is None else ('-' if i == -1 else PIECE_NAMES[i])
+        unknown = frame.unknown_count
+        note = f'{unknown} uncertain cells; retrying' if unknown else 'Raw cells readable'
+        if frame.hold is None or any(i is None for i in frame.queue):
+            note += '\nHold/preview uncertain; retrying'
+        self.info.set(f'Live read-only preview\nHold {name(frame.hold)}  Next {" ".join(name(i) for i in frame.queue)}\n{note}\nActive pose not assumed')
+
+    def preview_tick(self):
+        """At most one short capture worker. Never share Tk objects with it."""
+        if self.closing:
+            return
+        if not self.busy and not self.preview_inflight:
+            if self.path.is_file():
+                self.preview_inflight = True
+                generation, client, path = self.preview_generation, self.key, self.path
+                Thread(target=self.preview_worker, args=(generation, client, path), daemon=True).start()
+            else:
+                self.status.set('Needs calibration')
+                self.info.set('Calibrate to enable automatic preview')
+        self.root.after(150, self.preview_tick)
+
+    def preview_worker(self, generation, client, path):
+        try:
+            config = json.loads(path.read_text(encoding='utf-8'))
+            result = capture_preview(config, client)
+            self.events.put(('preview', (generation, result, None)))
+        except Exception as error:
+            # A bad frame must not end observation. No keyboard calls occur here.
+            self.events.put(('preview', (generation, None, str(error))))
 
     def set_busy(self, busy):
         self.busy = busy
         self.client.configure(state='disabled' if busy else 'readonly')
-        for widget in self.controls:widget.configure(state='disabled' if busy else 'normal')
+        for widget in self.controls:
+            widget.configure(state='disabled' if busy else 'normal')
         self.cancel.configure(state='normal' if busy else 'disabled')
 
     def start(self, mode):
-        if self.busy:return
+        if self.busy:
+            return
         args = copy.copy(self.defaults)
         args.client, args.config, args.gui = self.key, self.path, False
-        if mode=='inspect':args.track_seconds = args.track_seconds or 3
-        setattr(args, mode, True)
-        if mode!='calibrate':
+        # Explicit reset avoids inheriting an unrelated mode from CLI defaults.
+        for name in ('inspect', 'play', 'calibrate'):
+            setattr(args, name, name == mode)
+        if mode == 'inspect':
+            args.track_seconds = args.track_seconds or 3
+        if mode != 'calibrate':
             try:
                 args.model = Path(self.fields['model'].get())
-                if not args.config.is_file():raise ValueError('Calibrate this game first.')
-                if not args.model.is_file():raise ValueError('Select an existing model file.')
-                for key,kind in [('pps',float), ('reaction_ms',float), ('max_pieces',int)]:
-                    setattr(args,key,kind(self.fields[key].get()))
+                if not args.config.is_file():
+                    raise ValueError('Calibrate this game first.')
+                if not args.model.is_file():
+                    raise ValueError('Select an existing model file.')
+                for key, kind in [('pps', float), ('reaction_ms', float), ('max_pieces', int)]:
+                    setattr(args, key, kind(self.fields[key].get()))
             except ValueError as error:
                 messagebox.showerror('Check settings', str(error))
                 return
-        if mode=='play' and not messagebox.askokcancel('Arm solo playback',
+        if mode == 'play' and not messagebox.askokcancel('Arm solo playback',
                 f'Allow keyboard input for up to {args.max_pieces} pieces in {self.client.get()}?\n'
                 'Use only permitted solo practice. Verify calibration first. F9 stops playback.',
-                default='cancel'):return
+                default='cancel'):
+            return
+        self.preview_generation += 1  # discard any in-flight preview when mode changes
         self.stop.clear()
         args.stop = self.stop
-        args.report = lambda seen:self.events.put(('board',seen))
-        self.draw(None)
+        args.report = lambda seen: self.events.put(('board', seen))
         self.set_busy(True)
         self.status.set(dict(play='Armed', inspect='Read only', calibrate='Calibrating')[mode])
+        self.info.set('Keep game focused; waiting for F8' if mode != 'calibrate' else 'Calibration in progress')
         Thread(target=self.worker, args=(args,)).start()
 
     def worker(self, args):
@@ -159,34 +217,47 @@ class Panel:
             with redirect_stdout(Output(self.events)):
                 self.dispatch(args)
         except Exception as error:
-            self.events.put(('text',f'\nStopped: {error}\n'))
+            self.events.put(('text', f'\nStopped: {error}\n'))
         finally:
-            self.events.put(('done',None))
+            self.events.put(('done', None))
 
     def poll(self):
         while not self.events.empty():
             kind, data = self.events.get()
-            if kind=='done':
+            if kind == 'done':
                 self.set_busy(False)
                 self.status.set('Disarmed')
                 self.change_client()
                 if self.closing:
                     self.root.destroy()
                     return
-            elif kind=='board':
+            elif kind == 'preview':
+                self.preview_inflight = False
+                generation, frame, error = data
+                if generation != self.preview_generation or self.busy or self.closing:
+                    continue
+                if error is not None:
+                    self.status.set('Preview waiting')
+                    self.info.set(f'{error}\nRetrying automatically\nBoard shows last valid frame')
+                else:
+                    self.status.set('Live / Disarmed')
+                    self.draw_preview(frame)
+            elif kind == 'board':
                 self.draw(data)
             else:
                 self.log.configure(state='normal')
-                self.log.insert('end',data)
+                self.log.insert('end', data)
                 self.log.see('end')
                 self.log.configure(state='disabled')
-        self.root.after(50,self.poll)
+        self.root.after(50, self.poll)
 
     def close(self):
+        self.closing = True
+        self.preview_generation += 1
         if self.busy:
-            self.closing = True
             self.stop.set()
-        else:self.root.destroy()
+        else:
+            self.root.destroy()
 
 
 def launch(defaults, dispatch):
