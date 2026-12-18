@@ -283,7 +283,7 @@ def wait_for_advance(config,previous,predicted,keyboard):
                 if changed_at is None:changed_at=time.monotonic()
                 result=reconcile_advance(image,config,previous,predicted)
                 seen=result[0]
-                key=(seen.board.tobytes(),seen.piece,seen.origin[0],seen.hold,seen.queue,result[1],result[2])
+                key=(seen.board.tobytes(),seen.piece,seen.origin[0],seen.hold,seen.queue,result[1],result[2],seen.garbage_rows_received,seen.garbage_holes)
                 if key==signature:return result
                 signature=key
             else:signature=None;changed_at=None
@@ -430,6 +430,8 @@ def run(args):
     timing_rng=random.Random(args.timing_seed)
     user=windows();config=json.loads(args.config.read_text())
     if config.get('client','jstris')!=args.client:raise DetectionError('Wrong calibration profile for selected game')
+    config['practice_garbage']=bool(getattr(args,'practice_garbage',False))
+    if config['practice_garbage'] and args.client!='jstris':raise DetectionError('Practice garbage is currently supported only for Jstris')
     if not 1<=args.max_pieces:raise ValueError('Piece limit must be positive')
     prepared=session_model(args,activity)
     model=prepared.model
@@ -441,6 +443,9 @@ def run(args):
     start_on_focus=getattr(args,'start_on_focus',False)
     print(f'Start a fresh empty solo game. Focus {CLIENTS[args.client]}'+('. GUI session starts on focus.' if start_on_focus else ', then press F8.')+' F9/Escape aborts.',flush=True)
     print('PLAYBACK ENABLED' if args.play else 'READ ONLY: no keyboard input will be sent',flush=True)
+    if config['practice_garbage']:
+        print('Verified garbage insertion enabled for permitted local built-in-bot practice only. Public rooms are not supported.',flush=True)
+    trace('practice_options',practice_garbage=config['practice_garbage'],search_mode='hard_drop_only')
     print(f'Pace ceiling: {args.pps:g} pieces/s; observation delay: {args.reaction_ms:g} ms +/-{args.timing_jitter:.0%}. No catch-up bursts.',flush=True)
     if start_on_focus:
         activity('Waiting for calibrated solo game focus')
@@ -503,6 +508,7 @@ def run(args):
                 last_seen,combo,b2b,_=wait_for_advance(config,env,None,keyboard)
                 last_lock=time.monotonic()
                 locked=last_seen.board;current=last_seen.piece;hold=last_seen.hold;expected_queue=last_seen.queue
+                trace('automatic_lock_observed',step=step,garbage_rows_received=last_seen.garbage_rows_received,garbage_holes=list(last_seen.garbage_holes))
                 print('Queue changed while planning; discarded old plan.',flush=True)
                 continue
             if fresh.hold!=observation.hold:raise DetectionError('Hold changed while planning')
@@ -536,6 +542,8 @@ def run(args):
             record['resynchronized_to_actual_placement']=resynchronized
             record['stale_sequence_cancelled']=queue_changed
             record['verified']=True
+            record['garbage_rows_received']=verified.garbage_rows_received
+            record['garbage_holes']=list(verified.garbage_holes)
             trace('verified_placement', **record)
             if audit is not None:
                 from external_clients.decision_audit import compare_boards,safe_emit
@@ -546,10 +554,12 @@ def run(args):
                     original_combo=int(initial_predicted.combo),original_back_to_back=int(initial_predicted.back_to_back),
                     final_combo=int(predicted.combo),final_back_to_back=int(predicted.back_to_back),
                     observed_hold=int(verified.hold),observed_queue=list(verified.queue),
+                    received_garbage_rows=verified.garbage_rows_received,
+                    garbage_holes=list(verified.garbage_holes),
                     recovered=bool(resynchronized)))
             if args.report:args.report(verified)
             print(f"Lock {step+1} verified | fell {record['fall_rows']} rows | "
-                  f"model replans {record['model_replans']} | recovered {resynchronized}",flush=True)
+                  f"model replans {record['model_replans']} | recovered {resynchronized} | garbage +{verified.garbage_rows_received}",flush=True)
             with (out/'moves.jsonl').open('a') as f:f.write(json.dumps(record)+'\n')
         print('Placement cap reached; stopped.',flush=True)
     except (DetectionError,KeyboardInterrupt) as error:
@@ -566,6 +576,7 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.set_defaults(stop=None,report=None)
     p.add_argument('--client',choices=CLIENTS,default='jstris')
+    p.add_argument('--practice-garbage',action='store_true',help='Accept verified visible garbage after locks in permitted local Jstris built-in-bot practice only; not for public rooms')
     p.add_argument('--track-seconds',type=int,choices=range(0,11),default=0,
                    help='Observe the first fall during inspection (GUI defaults to 3 seconds)')
     p.add_argument('--config',type=Path,help='Default client_data/<client>-calibration.json')
