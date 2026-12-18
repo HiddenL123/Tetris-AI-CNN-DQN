@@ -21,6 +21,7 @@ import time
 import cv2
 import numpy as np
 from PIL import ImageGrab,Image
+from external_clients.observation_timing import profiled,timed_call,timing_session
 from external_clients.visual_client import DetectionError,RoundEnded,check_round_end,PIECE_NAMES,observe,environment,choose,read_queue,reconcile_advance,same_landing
 
 
@@ -58,10 +59,12 @@ def geometry(user,hwnd):
     return [rect.left,rect.top,rect.right,rect.bottom]
 
 
+@profiled('desktop_capture')
 def screenshot():
     return np.asarray(ImageGrab.grab()).copy()
 
 
+@profiled('masked_capture')
 def diagnostic_screenshot(config,user,hwnd):
     """Return a redacted frame only when the calibrated window is in focus."""
     from external_clients.screenshot_privacy import mask_screenshot
@@ -214,6 +217,7 @@ class Keyboard:
         user.SendInput.argtypes=[wintypes.UINT,ctypes.POINTER(INPUT),ctypes.c_int]
         user.SendInput.restype=wintypes.UINT
 
+    @profiled('focus_guard')
     def guard(self):
         check_stop(self.stop)
         if self.user.GetAsyncKeyState(0x78)&0x8000 or self.user.GetAsyncKeyState(0x1b)&0x8000:
@@ -224,10 +228,12 @@ class Keyboard:
         if any(self.user.GetAsyncKeyState(k)&0x8000 for k in (0x10,0x11,0x12,0x5b,0x5c)):
             raise DetectionError('Modifier key is held; stopped')
 
+    @profiled('configured_wait')
     def wait(self,seconds):
         end=time.monotonic()+seconds
         while time.monotonic()<end:self.guard();time.sleep(.01)
 
+    @profiled('key_transaction')
     def tap(self,key):
         self.debug_event('input_attempt', command=key)
         self.guard();code=self.codes[self.config['keys'][key]]
@@ -243,6 +249,7 @@ class Keyboard:
         self.wait(self.config['gap_seconds'])
 
 
+@profiled('stable_observation')
 def stable(config,locked,expected_piece,keyboard,timeout=3.,activity=None):
     deadline=time.monotonic()+timeout;previous=None;last_error='No stable observation'
     while time.monotonic()<deadline:
@@ -261,7 +268,7 @@ def stable(config,locked,expected_piece,keyboard,timeout=3.,activity=None):
         except DetectionError as error:
             previous=None;last_error=str(error)
             if activity:activity('Waiting for readable frame: '+last_error)
-        time.sleep(.08)
+        timed_call('frame_poll_wait',time.sleep,.08)
     raise DetectionError(last_error)
 
 
@@ -271,6 +278,7 @@ def sample_timing(rng,pps,reaction_ms,jitter):
             rng.uniform(1.,1.+jitter)/pps)
 
 
+@profiled('lock_verification')
 def wait_for_advance(config,previous,predicted,keyboard):
     """Never repeat a stale command: wait for an observed queue transition."""
     old_queue=tuple(previous.queue);signature=None;changed_at=None;announced=False
@@ -299,9 +307,10 @@ def wait_for_advance(config,previous,predicted,keyboard):
             raise DetectionError(last_error)
         if not announced and time.monotonic()-started>3.:
             print('Waiting for queue change; no repeated keys. F9/Escape stops.',flush=True);announced=True
-        time.sleep(.08)
+        timed_call('frame_poll_wait',time.sleep,.08)
 
 
+@profiled('movement_observation')
 def movement_frame(config,env,rotation,fallback,keyboard):
     # No taps while the renderer is between frames. Never retry a guard failure.
     for attempt in range(5):
@@ -322,6 +331,7 @@ def movement_frame(config,env,rotation,fallback,keyboard):
             keyboard.wait(.025)
 
 
+@profiled('movement')
 def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,drop_after=0.,metrics=None,audit=None):
     """Refresh falling-piece pose before every tap; replan when the path drifts."""
     working=copy.deepcopy(env);remaining=list(sequence);replans=0;executed=[]
@@ -610,7 +620,9 @@ def dispatch(args):
         from external_clients.visual_gui import launch
         return launch(args,dispatch)
     if args.calibrate:calibrate(args)
-    else:run(args)
+    else:
+        with timing_session(getattr(args,'debug_event',None)):
+            run(args)
 
 
 if __name__=='__main__':
