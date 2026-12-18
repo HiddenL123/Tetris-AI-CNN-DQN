@@ -176,6 +176,7 @@ def calibrate(args):
 class Keyboard:
     def __init__(self,user,hwnd,config,stop=None):
         self.stop=stop
+        self.debug_event=lambda *args,**kwargs:None
         self.user=user;self.hwnd=hwnd;self.config=config
         self.codes={'LEFT':0x25,'RIGHT':0x27,'UP':0x26,'SPACE':0x20,**{chr(x):x for x in range(65,91)}}
         for key in ('a','d','q','e','c',' '):
@@ -207,11 +208,15 @@ class Keyboard:
         while time.monotonic()<end:self.guard();time.sleep(.01)
 
     def tap(self,key):
+        self.debug_event('input_attempt', command=key)
         self.guard();code=self.codes[self.config['keys'][key]]
         def send(up):
             event=self.INPUT();event.type=1
             event.data.ki=self.KEYBDINPUT(code,0,(2 if up else 0)|(1 if code in (0x25,0x26,0x27) else 0),0,0)
-            if self.user.SendInput(1,ctypes.byref(event),ctypes.sizeof(event))!=1:raise OSError('Windows rejected keyboard input')
+            if self.user.SendInput(1,ctypes.byref(event),ctypes.sizeof(event))!=1:
+                self.debug_event('input_rejected', command=key, phase='release' if up else 'press')
+                raise OSError('Windows rejected keyboard input')
+            self.debug_event('input_dispatched', command=key, phase='release' if up else 'press')
         try:send(False);self.wait(self.config['tap_seconds'])
         finally:send(True)
         self.wait(self.config['gap_seconds'])
@@ -427,6 +432,8 @@ def run(args):
             time.sleep(.05)
         hwnd=user.GetForegroundWindow()
     keyboard=Keyboard(user,hwnd,config,args.stop)
+    trace=getattr(args,'debug_event',None) or (lambda *a,**kw:None)
+    keyboard.debug_event=trace
     locked=np.zeros((20,10),dtype=np.uint8);current=None;combo=-1;b2b=0;hold=-1;expected_queue=None
     started=time.monotonic();last_lock=None;last_seen=None
     try:
@@ -448,6 +455,7 @@ def run(args):
                 origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
                 pace_ceiling_pps=args.pps,reaction_ms=args.reaction_ms,timing_jitter=args.timing_jitter,
                 timing_seed=args.timing_seed,sampled_reaction_ms=reaction_delay*1000.,minimum_lock_interval=placement_interval)
+            trace('placement_plan', **record)
             print(json.dumps(record),flush=True)
             if not args.play:
                 keyboard.guard()
@@ -484,6 +492,7 @@ def run(args):
                 env.placement_rate=args.pps
                 env.hold_used=True;action,sequence,predicted=choose(env,model,allow_hold=False)
                 record.update(executed_after_hold=sequence)
+                trace('post_hold_plan', step=step, sequence=sequence)
             # Base the next deadline on the actual previous lock, never a global
             # schedule: slow inference must not be followed by catch-up bursts.
             drop_after=0. if last_lock is None else last_lock+placement_interval
@@ -501,6 +510,7 @@ def run(args):
             record['resynchronized_to_actual_placement']=resynchronized
             record['stale_sequence_cancelled']=queue_changed
             record['verified']=True
+            trace('verified_placement', **record)
             if args.report:args.report(verified)
             print(f"Lock {step+1} verified | fell {record['fall_rows']} rows | "
                   f"model replans {record['model_replans']} | recovered {resynchronized}",flush=True)
