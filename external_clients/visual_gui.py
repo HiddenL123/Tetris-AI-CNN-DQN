@@ -166,6 +166,8 @@ class Panel:
                 elif 7 <= label < 14:
                     color = COLORS[label-7]
                     fill = '#' + ''.join(f'{int(color[i:i+2],16)//2:02x}' for i in (1,3,5))
+                elif label == 14:
+                    fill = '#999999'
                 else:
                     fill = '#1e3047' if label == -1 else '#a38b61'
                 self.canvas.create_rectangle(c*18+1, r*18+1, c*18+17, r*18+17, fill=fill, outline='')
@@ -174,7 +176,7 @@ class Panel:
         unknown = frame.unknown_count
         note = f'{unknown} uncertain cells; retrying' if unknown else 'Raw cells readable'
         ghost_count = int(((frame.cells >= 7) & (frame.cells < 14)).sum())
-        note += f'\nGhost cells: {ghost_count}'
+        note += f'\nGhost cells: {ghost_count} | Gray cells: {frame.garbage_count}'
         if unknown:
             r, c = next((r, c) for r in range(20) for c in range(10) if frame.cells[r, c] == -2)
             note += f' (first: row {r+1}, col {c+1})'
