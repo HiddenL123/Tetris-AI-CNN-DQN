@@ -85,12 +85,13 @@ class VersusBoard(AdvEnv):
             extra.append(self.recovery_weight*recoverability_potential(self.board[self.hidden_rows:]))
         return np.asarray(extra, dtype=np.float32)
 
-    def get_next_states(self, include_hold=True):
+    def get_next_states(self, include_hold=True, *, allow_soft_drop=True):
         # All placements (including hold) share the pre-action battle context.
         # Scope the cache to this search so direct board/context changes stay safe.
         self._candidate_context = self._observation_context()
         try:
-            return super().get_next_states(include_hold=include_hold)
+            options = {} if allow_soft_drop else {'allow_soft_drop': False}
+            return super().get_next_states(include_hold=include_hold, **options)
         finally:
             del self._candidate_context
 
