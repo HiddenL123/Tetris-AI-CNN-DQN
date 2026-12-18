@@ -4,12 +4,13 @@ import numpy as np
 SOLID = np.array([[15,155,215],[175,41,138],[227,91,2],[33,65,198],
                   [215,15,55],[89,177,1],[227,159,2]], dtype=np.int16)
 GHOST = SOLID // 2
-PALETTE = np.concatenate([SOLID, GHOST])
-EMPTY, UNKNOWN = -1, -2
+GARBAGE_RGB = np.array([153,153,153], dtype=np.int16)
+PALETTE = np.concatenate([SOLID, GHOST, GARBAGE_RGB[None,:]])
+EMPTY, UNKNOWN, GARBAGE = -1, -2, 14
 
 
 def pixel_ids(rgb):
-    """Return -2 unknown, -1 black background, 0..6 solid, 7..13 ghost."""
+    """Return -2 unknown, -1 black background, 0..6 solid, 7..13 ghost, 14 garbage."""
     pixels = np.asarray(rgb, dtype=np.int16)
     distances = np.max(np.abs(pixels[..., None, :] - PALETTE), axis=-1)
     labels = distances.argmin(axis=-1).astype(np.int8)
@@ -28,7 +29,7 @@ def classify_board(patch):
             if not sample.size:
                 continue
             labels = pixel_ids(sample)
-            votes = np.bincount(labels.ravel()+2, minlength=16)
+            votes = np.bincount(labels.ravel()+2, minlength=17)
             best = int(votes.argmax())
             if votes[best] >= .8*labels.size:
                 cells[r,c] = best-2
@@ -50,6 +51,8 @@ def frame_status(cells, hold, queue):
     """Display-only status, not a certification of game mode or playable state."""
     if np.any(cells == UNKNOWN):
         return 'Overlay or uncertain board'
+    if np.any(cells == GARBAGE):
+        return 'Gray garbage visible (unverified)'
     if hold is None or any(piece is None for piece in queue):
         return 'Waiting for readable hold and previews'
     if not np.any((cells >= 0) & (cells < 7)):
