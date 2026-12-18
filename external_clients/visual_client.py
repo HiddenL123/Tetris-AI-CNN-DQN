@@ -61,9 +61,11 @@ def board_cells(image,rect,client=None):
         if len(unclear):
             row,col=unclear[0]
             raise DetectionError(f'Uncertain cell row {row+1}, column {col+1}; overlay or unsupported appearance')
+        if np.any(cells == jstris_palette.GARBAGE):
+            raise DetectionError('Gray garbage detected; live input supports fresh solo practice only')
         # Ghost cells are visual guides, not occupied cells. The normal solo
         # legal-state, queue, focus and lock-history checks still apply.
-        return np.where(cells >= 7, -1, cells).astype(np.int8)
+        return np.where((cells >= 7) & (cells < 14), -1, cells).astype(np.int8)
     # Classify all cell interiors in one pass, preserving the 80% vote even
     # when fractional cell sizes give adjacent cells different sample counts.
     def samples(size,n):
