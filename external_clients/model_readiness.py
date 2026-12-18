@@ -17,6 +17,8 @@ class PreparedModel:
     model: object
     identity: tuple
     timings: dict
+    device: str = 'cpu'
+    threads: int = 2
 
     def matches(self, path):
         try:
@@ -25,7 +27,7 @@ class PreparedModel:
             return False
 
 
-def prepare_model(path, activity=lambda message: None):
+def prepare_model(path, activity=lambda message: None, *, device='cpu', threads=2):
     """Load on a disarmed worker, with separate stage timings."""
     identity = fingerprint(path)
     timings = {}
@@ -35,26 +37,36 @@ def prepare_model(path, activity=lambda message: None):
     from tetris_ai.model import load_multiplayer_weights
     timings['import_seconds'] = time.perf_counter()-started
     stage = time.perf_counter()
-    activity('Initializing CPU runtime (disarmed)')
-    torch.set_num_threads(2)
+    if device not in ('cpu','cuda') or not 1<=threads<=32:
+        raise ValueError('Invalid inference device or thread count')
+    if device=='cuda' and not torch.cuda.is_available():
+        raise RuntimeError('CUDA is unavailable in the installed PyTorch runtime')
+    activity('Initializing '+device.upper()+' runtime (disarmed)')
+    torch.set_num_threads(threads)
+    if device=='cuda':torch.cuda.init()
     timings['runtime_seconds'] = time.perf_counter()-stage
     stage = time.perf_counter()
     activity('Loading model weights (disarmed)')
-    model = load_multiplayer_weights(Path(identity[0]), 'cpu').eval()
+    model = load_multiplayer_weights(Path(identity[0]), device).eval()
+    if device=='cuda':torch.cuda.synchronize()
     timings['weights_seconds'] = time.perf_counter()-stage
     if fingerprint(path) != identity:
         raise ValueError('Model file changed during loading; load again')
     timings['total_seconds'] = time.perf_counter()-started
-    return PreparedModel(model, identity, timings)
+    return PreparedModel(model, identity, timings,device,threads)
 
 
 def session_model(args, activity=lambda message: None):
     """Never reload a GUI-prepared model after the user arms playback."""
+    device=getattr(args,'inference_device','cpu')
+    threads=getattr(args,'inference_threads',2)
     prepared = getattr(args, 'prepared_model', None)
     if prepared is not None:
         if not prepared.matches(args.model):
             raise ValueError('Prepared model no longer matches selected weights; reload while disarmed')
+        if prepared.device!=device or prepared.threads!=threads:
+            raise ValueError('Prepared model runtime changed; reload while disarmed')
         return prepared
     if getattr(args, 'require_prepared_model', False):
         raise ValueError('Model is not prepared; load it while disarmed')
-    return prepare_model(args.model, activity)
+    return prepare_model(args.model, activity,device=device,threads=threads)
