@@ -13,3 +13,7 @@ tetris_ai/native/*.pdb
 tetris_ai/native/*.exp
 /datasets/
 datasets/
+
+/logs/jstris-visual-*/
+/logs/jstris-recordings/
+/logs/jstris-calibration*.json
