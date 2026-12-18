@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from tetris_ai.tetris import TETROMINOS
 from tetris_ai.multiplayer import VersusBoard
+from . import jstris_palette
 
 PIECE_NAMES=('I','T','L','J','Z','S','O')
 # OpenCV hue units (0..179), standard guideline colors.
@@ -37,7 +38,11 @@ def color_ids(rgb):
     return labels
 
 
-def piece_in_box(image,rect,empty_allowed=False):
+def piece_in_box(image,rect,empty_allowed=False,client=None):
+    if client == 'jstris':
+        piece=jstris_palette.classify_slot(crop(image,rect),empty_allowed)
+        if piece is None:raise DetectionError('Jstris hold/preview not readable with measured palette')
+        return piece
     pixels=color_ids(crop(image,rect)).ravel()
     valid=pixels[pixels>=0]
     if len(valid)<max(8,len(pixels)*.015):
@@ -48,8 +53,17 @@ def piece_in_box(image,rect,empty_allowed=False):
     return piece
 
 
-def board_cells(image,rect):
+def board_cells(image,rect,client=None):
     patch=crop(image,rect);height,width=patch.shape[:2]
+    if client == 'jstris':
+        cells=jstris_palette.classify_board(patch)
+        unclear=np.argwhere(cells == jstris_palette.UNKNOWN)
+        if len(unclear):
+            row,col=unclear[0]
+            raise DetectionError(f'Uncertain cell row {row+1}, column {col+1}; overlay or unsupported appearance')
+        # Ghost cells are visual guides, not occupied cells. The normal solo
+        # legal-state, queue, focus and lock-history checks still apply.
+        return np.where(cells >= 7, -1, cells).astype(np.int8)
     # Classify all cell interiors in one pass, preserving the 80% vote even
     # when fractional cell sizes give adjacent cells different sample counts.
     def samples(size,n):
@@ -109,7 +123,7 @@ def locate_piece(cells,locked,piece,rotation=0):
 
 
 def observe(image,config,locked,expected_piece=None,expected_rotation=0):
-    cells=board_cells(image,config['board']);occupied=cells>=0
+    cells=board_cells(image,config['board'],client=config.get('client'));occupied=cells>=0
     locked=np.asarray(locked,dtype=bool)
     if locked.shape!=(20,10):raise DetectionError('Expected a 20x10 locked board')
     if np.any(locked & ~occupied):raise DetectionError('Locked board mismatch; restart from an empty game')
@@ -122,9 +136,9 @@ def observe(image,config,locked,expected_piece=None,expected_rotation=0):
         piece=int(expected_piece)
         if len(colors)>1 or (len(colors)==1 and colors[0]!=piece):raise DetectionError('Unexpected active piece or board mismatch')
     origin=locate_piece(cells,locked,piece,expected_rotation)
-    hold=piece_in_box(image,config['hold'],empty_allowed=True)
+    hold=piece_in_box(image,config['hold'],empty_allowed=True,client=config.get('client'))
     if len(config['queue'])!=5:raise DetectionError('Exactly five previews must be calibrated')
-    queue=tuple(piece_in_box(image,box) for box in config['queue'])
+    queue=tuple(piece_in_box(image,box,client=config.get('client')) for box in config['queue'])
     return Observation(locked.astype(np.uint8),piece,origin,hold,queue,expected_rotation)
 
 
@@ -154,7 +168,7 @@ def choose(env,model,device='cpu',allow_hold=True):
 
 
 def read_queue(image,config):
-    return tuple(piece_in_box(image,box) for box in config['queue'])
+    return tuple(piece_in_box(image,box,client=config.get('client')) for box in config['queue'])
 
 
 def same_landing(env,remaining,predicted):
@@ -186,7 +200,7 @@ def reconcile_advance(image,config,previous,predicted=None):
         except DetectionError:pass
     # Try alternative legal placements against the screen. Pixel classification
     # happens once; the candidate's own board provides an unambiguous active-piece mask.
-    cells=board_cells(image,config['board']);occupied=cells>=0;hold=piece_in_box(image,config['hold'],empty_allowed=True)
+    cells=board_cells(image,config['board'],client=config.get('client'));occupied=cells>=0;hold=piece_in_box(image,config['hold'],empty_allowed=True,client=config.get('client'))
     if hold!=previous.held_piece:raise DetectionError('Unexpected hold change during placement')
     outcomes=[];observation=None
     for action,(state,sequence) in previous.get_next_states(include_hold=False).items():
