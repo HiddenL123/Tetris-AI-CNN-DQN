@@ -16,7 +16,8 @@ def pack_regions(image, config):
         raise ValueError('Expected RGB screenshot')
     if len(config['queue']) != 5:
         raise ValueError('Exactly five calibrated previews are required')
-    regions = [config['board'], config['hold'], *config['queue']]
+    optional = [k for k in ('garbage_meter','opponent_board') if k in config]
+    regions = [config['board'], config['hold'], *config['queue'], *(config[k] for k in optional)]
     crops = []
     for rect in regions:
         x, y, w, h = map(int, rect)
@@ -36,7 +37,11 @@ def pack_regions(image, config):
         packed[y:y+h, bw:bw+w] = patch
         boxes.append([bw, y, w, h])
         y += h
-    return packed, dict(board=[0, 0, bw, board.shape[0]], hold=boxes[0], queue=boxes[1:])
+    layout = dict(board=[0, 0, bw, board.shape[0]], hold=boxes[0], queue=boxes[1:6])
+    layout.update(zip(optional,boxes[6:]))
+    if 'garbage_meter' in optional and 'garbage_meter_reference' in config:
+        layout['garbage_meter_reference'] = config['garbage_meter_reference']
+    return packed, layout
 
 
 def record(config, output, seconds=20., fps=20., countdown=5):
@@ -53,7 +58,7 @@ def record(config, output, seconds=20., fps=20., countdown=5):
     user = windows()
     client = config.get('client', 'jstris')
     print(f'Focus the calibrated {client} solo game. Recording begins in {countdown}s.', flush=True)
-    print('Only calibrated board, hold and previews will be saved. Play manually.', flush=True)
+    print('Only explicitly calibrated regions will be saved. Play manually.', flush=True)
     time.sleep(countdown)
     start = time.monotonic()
     next_capture = start
