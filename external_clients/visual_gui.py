@@ -231,7 +231,7 @@ class Panel:
         if self.mode == 'load':
             self.model_status.set('Loading model (disarmed)')
         elif ready:
-            self.model_status.set(f"Model ready ({self.prepared_model.timings['total_seconds']:.2f}s)")
+            self.model_status.set(f"Model ready on {self.prepared_model.device.upper()} ({self.prepared_model.timings['total_seconds']:.2f}s)")
         else:
             self.model_status.set('Model not loaded / reload required')
         for button in self.session_buttons:
@@ -254,7 +254,7 @@ class Panel:
     def load_worker(self, path):
         try:
             from .model_readiness import prepare_model
-            prepared = prepare_model(path, lambda msg:self.events.put(('activity',msg)))
+            prepared = prepare_model(path, lambda msg:self.events.put(('activity',msg)),device=getattr(self.defaults,'inference_device','cpu'),threads=getattr(self.defaults,'inference_threads',2))
             self.events.put(('model_loaded', (prepared, None)))
         except Exception as error:
             self.events.put(('model_loaded', (None, str(error))))
