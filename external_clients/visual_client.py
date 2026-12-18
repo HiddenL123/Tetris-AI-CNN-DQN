@@ -161,13 +161,18 @@ def environment(observation,model,combo=-1,b2b=0,clock=0.):
     return env
 
 
-def choose(env,model,device='cpu',allow_hold=True):
-    entries=[(a,v) for a,v in env.get_next_states(include_hold=allow_hold).items() if 's' not in v[1]]
+def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initial'):
+    candidates=env.get_next_states(include_hold=allow_hold)
+    entries=[(a,v) for a,v in candidates.items() if 's' not in v[1]]
     if not entries:raise DetectionError('No supported placement; soft-drop tucks are disabled in this prototype')
     values=model.batch_predict([v[0] for _,v in entries],device)
-    action,(_,sequence)=entries[int(np.argmax(values))]
+    selected=int(np.argmax(values))
+    action,(_,sequence)=entries[selected]
     predicted=copy.deepcopy(env)
     predicted.play_moves(action,mode='realistic',move_seq=sequence)
+    if audit is not None:
+        from .decision_audit import decision_payload,safe_emit
+        safe_emit(audit,'model_decision',lambda:decision_payload(env,model,entries,values,selected,predicted,len(candidates),audit_stage))
     if any(any(row) for row in predicted.board[:2]) or predicted.game_over:
         raise DetectionError('Predicted top-out/hidden occupancy; stop rather than assume unseen cells')
     return action,list(sequence),predicted
