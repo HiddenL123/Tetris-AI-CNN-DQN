@@ -169,10 +169,11 @@ def calibrate(args):
     display=cv2.resize(cv2.cvtColor(image,cv2.COLOR_RGB2BGR),None,fx=scale,fy=scale)
     config=dict(client=args.client,window_title=title(user,hwnd),window_rect=geometry(user,hwnd),screen_size=list(image.shape[:2]),
         mode='solo; solid standard colors; no ghost; five previews; empty initial board; gravity feedback',
-        keys={'a':'LEFT','d':'RIGHT','q':'Z','e':'UP','c':'C',' ':'SPACE'},tap_seconds=.045,gap_seconds=.06)
+        keys={'a':'LEFT','d':'RIGHT','s':'DOWN','q':'Z','e':'UP','c':'C',' ':'SPACE'},tap_seconds=.045,gap_seconds=.06)
     reusable=reusable_regions(previous,config)
     for key in ('keys','tap_seconds','gap_seconds'):
         if previous.get('client')==args.client and key in previous:config[key]=previous[key]
+    config['keys'].setdefault('s','DOWN')
     if previous and not reusable:print('Geometry changed; redraw selections rather than reusing stale coordinates.',flush=True)
     try:
         for name in (*REQUIRED,*OPTIONAL):
@@ -203,9 +204,12 @@ class Keyboard:
         self.stop=stop
         self.debug_event=lambda *args,**kwargs:None
         self.user=user;self.hwnd=hwnd;self.config=config
-        self.codes={'LEFT':0x25,'RIGHT':0x27,'UP':0x26,'SPACE':0x20,**{chr(x):x for x in range(65,91)}}
-        for key in ('a','d','q','e','c',' '):
-            if config['keys'][key] not in self.codes:raise ValueError('Unsupported configured key')
+        self.codes={'LEFT':0x25,'RIGHT':0x27,'UP':0x26,'DOWN':0x28,'SPACE':0x20,**{chr(x):x for x in range(65,91)}}
+        required=('a','d','q','e','c',' ')+(('s',) if config.get('allow_soft_drop') else ())
+        for key in required:
+            if config['keys'].get(key) not in self.codes:raise ValueError('Unsupported configured key')
+        if len({config['keys'][key] for key in required})!=len(required):
+            raise ValueError('Movement keys must be distinct')
         if not .01<=config['tap_seconds']<=.1 or not .02<=config['gap_seconds']<=.3:
             raise ValueError('Key timing outside prototype bounds')
         class KEYBDINPUT(ctypes.Structure):
@@ -240,7 +244,7 @@ class Keyboard:
         self.guard();code=self.codes[self.config['keys'][key]]
         def send(up):
             event=self.INPUT();event.type=1
-            event.data.ki=self.KEYBDINPUT(code,0,(2 if up else 0)|(1 if code in (0x25,0x26,0x27) else 0),0,0)
+            event.data.ki=self.KEYBDINPUT(code,0,(2 if up else 0)|(1 if code in (0x25,0x26,0x27,0x28) else 0),0,0)
             if self.user.SendInput(1,ctypes.byref(event),ctypes.sizeof(event))!=1:
                 self.debug_event('input_rejected', command=key, phase='release' if up else 'press')
                 raise OSError('Windows rejected keyboard input')
@@ -337,8 +341,12 @@ def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,dr
     """Refresh falling-piece pose before every tap; replan when the path drifts."""
     working=copy.deepcopy(env);remaining=list(sequence);replans=0;executed=[]
     fallback_rotation=working.current_rotation;fallback_last_move=working.last_move
+    soft=bool(config.get('allow_soft_drop'))
+    if not soft and 's' in remaining:raise DetectionError('Soft-drop execution is disabled')
+    prior_pose=tuple(working.current_pos)
     if metrics is None:metrics={}
     metrics.update(fall_rows=0,model_replans=0)
+    if soft:metrics.update(soft_drop_taps=0,soft_drop_rows_consumed=0,soft_drop_retries=0)
     hidden_since=None
     attempts=0
     while attempts<80:
@@ -356,19 +364,37 @@ def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,dr
         if seen.origin!=tuple(working.current_pos) or seen.rotation!=working.current_rotation:
             x,y=working.current_pos
             vertical=(seen.rotation==working.current_rotation and seen.origin[0]==x and seen.origin[1]>y)
+            missed_soft=(soft and executed and executed[-1]=='s'
+                         and seen.rotation==working.current_rotation
+                         and seen.origin==prior_pose and seen.origin[1]==y-1)
             if vertical:
                 shape=working._get_rotated_piece(working.current_rotation)
                 if not all(working.is_valid_position(shape,[x,row]) for row in range(y+1,seen.origin[1]+1)):
                     raise DetectionError('Observed fall crosses locked cells')
-                metrics['fall_rows']+=seen.origin[1]-y
-            if seen.rotation!=working.current_rotation:working.last_move=fallback_last_move
+                rows=seen.origin[1]-y
+                metrics['fall_rows']+=rows
+                if soft:
+                    # A single tap or natural gravity may descend several
+                    # rows. Consume only the consecutive down commands that
+                    # are already satisfied by the measured pose.
+                    while rows and remaining and remaining[0]=='s':
+                        remaining.pop(0);rows-=1
+                        metrics['soft_drop_rows_consumed']+=1
+            elif missed_soft:
+                remaining.insert(0,'s')
+                metrics['soft_drop_retries']+=1
+                if metrics['soft_drop_retries']>8:
+                    raise DetectionError('Soft drop did not reliably move the piece; check its key and speed')
+            if seen.rotation!=working.current_rotation or (soft and not vertical and seen.origin==prior_pose):
+                working.last_move=fallback_last_move
             working.current_pos=list(seen.origin);working.current_rotation=seen.rotation
             fallback_rotation=seen.rotation
             replans+=1
-            if not vertical or not same_landing(working,remaining,predicted):
+            if not (vertical or missed_soft) or not same_landing(working,remaining,predicted):
                 attempts+=1
                 metrics['model_replans']+=1
-                _,remaining,predicted=choose(working,model,device=device,allow_hold=False,audit=audit,audit_stage='movement_replan')
+                _,remaining,predicted=choose(working,model,device=device,allow_hold=False,audit=audit,
+                                             audit_stage='movement_replan',allow_soft_drop=soft)
                 # Inference takes time. Re-read before sending any key.
                 continue
         if not remaining:raise DetectionError('Movement plan ended without a lock')
@@ -380,13 +406,18 @@ def execute_observed(config,env,sequence,predicted,model,keyboard,report=None,dr
         attempts+=1
         key=remaining.pop(0)
         if key==' ':
+            if soft and not same_landing(working,[' '],predicted):
+                raise DetectionError('Measured pose does not reproduce planned lock/spin; stopped')
             keyboard.tap(key);executed.append(key)
             return predicted,False,replans,executed
         movement={'a':([-1,0],0),'d':([1,0],0),'q':([0,0],-90),'e':([0,0],90)}
+        if soft:movement['s']=([0,1],0)
         if key not in movement:raise DetectionError('Unsupported movement command')
         fallback_rotation=working.current_rotation;fallback_last_move=working.last_move
+        prior_pose=tuple(working.current_pos)
         if not working.move(*movement[key]):raise DetectionError('Movement is no longer reachable')
         keyboard.tap(key);executed.append(key)
+        if key=='s':metrics['soft_drop_taps']+=1
     raise DetectionError('Gravity/input changes outpaced planning; stopped after bounded replanning')
 
 
@@ -448,6 +479,10 @@ def run(args):
     if config.get('client','jstris')!=args.client:raise DetectionError('Wrong calibration profile for selected game')
     config['practice_garbage']=bool(getattr(args,'practice_garbage',False))
     if config['practice_garbage'] and args.client!='jstris':raise DetectionError('Practice garbage is currently supported only for Jstris')
+    config['allow_soft_drop']=bool(getattr(args,'allow_soft_drop',False))
+    if config['allow_soft_drop']:
+        if args.client!='jstris':raise DetectionError('Soft-drop pilot is currently supported only for Jstris local practice')
+        config['keys']['s']=getattr(args,'soft_drop_key',None) or config['keys'].get('s','DOWN')
     if not 1<=args.max_pieces:raise ValueError('Piece limit must be positive')
     prepared=session_model(args,activity)
     model=prepared.model;device=prepared.device
@@ -461,7 +496,7 @@ def run(args):
     print('PLAYBACK ENABLED' if args.play else 'READ ONLY: no keyboard input will be sent',flush=True)
     if config['practice_garbage']:
         print('Verified garbage insertion enabled for permitted local built-in-bot practice only. Public rooms are not supported.',flush=True)
-    trace('practice_options',practice_garbage=config['practice_garbage'],search_mode='hard_drop_only',capture_backend=getattr(args,'capture_backend','pillow'))
+    trace('practice_options',practice_garbage=config['practice_garbage'],search_mode='soft_drop_enabled' if config['allow_soft_drop'] else 'hard_drop_only',capture_backend=getattr(args,'capture_backend','pillow'))
     print(f'Pace ceiling: {args.pps:g} pieces/s; observation delay: {args.reaction_ms:g} ms +/-{args.timing_jitter:.0%}. No catch-up bursts.',flush=True)
     if start_on_focus:
         activity('Waiting for calibrated solo game focus')
@@ -496,7 +531,7 @@ def run(args):
             env.placement_rate=args.pps
             activity('Planning placement')
             audit=(lambda kind,**data:debug_event(kind,step=step,**data)) if debug_event is not None else None
-            action,sequence,predicted=choose(env,model,device=device,audit=audit)
+            action,sequence,predicted=choose(env,model,device=device,audit=audit,allow_soft_drop=config['allow_soft_drop'])
             initial_predicted=predicted if audit is not None else None
             record=dict(step=step,current=PIECE_NAMES[observation.piece],hold=observation.hold,queue=observation.queue,
                 origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
@@ -538,7 +573,7 @@ def run(args):
                     raise DetectionError('Hold/preview did not change as expected')
                 observation=swapped;env=environment(observation,model,combo,b2b,time.monotonic()-started)
                 env.placement_rate=args.pps
-                env.hold_used=True;action,sequence,predicted=choose(env,model,device=device,allow_hold=False,audit=audit,audit_stage='post_hold')
+                env.hold_used=True;action,sequence,predicted=choose(env,model,device=device,allow_hold=False,audit=audit,audit_stage='post_hold',allow_soft_drop=config['allow_soft_drop'])
                 record.update(executed_after_hold=sequence)
                 trace('post_hold_plan', step=step, sequence=sequence)
             # Base the next deadline on the actual previous lock, never a global
@@ -602,6 +637,8 @@ def parser():
     p.add_argument('--capture-backend',choices=('pillow','mss','mss-region'),default='pillow',help='Optional synchronous capture backend; calibration remains Pillow')
     p.add_argument('--debug-events-only',action='store_true',help='When GUI Debug mode is enabled, record events/timings without video')
     p.add_argument('--pause-passive-preview',action='store_true',help='Suspend independent raw preview during armed/inspect sessions; keep verified board display')
+    p.add_argument('--allow-soft-drop',action='store_true',help='Opt-in feedback-controlled soft drops and tucks in permitted Jstris local practice')
+    p.add_argument('--soft-drop-key',help='Override calibrated soft-drop key (default DOWN; use the actual binding)')
     p.add_argument('--practice-garbage',action='store_true',help='Accept verified visible garbage after locks in permitted local Jstris built-in-bot practice only; not for public rooms')
     p.add_argument('--track-seconds',type=int,choices=range(0,11),default=0,
                    help='Observe the first fall during inspection (GUI defaults to 3 seconds)')

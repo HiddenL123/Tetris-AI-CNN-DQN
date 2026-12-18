@@ -62,9 +62,7 @@ checkpoints if 5k is not the strongest held-out candidate.
 Scope: existing certified single-goal TSDs, elevated setups, donations,
 TSTs, and first-bag TSD construction. Continuous TSD, DT Cannon, STSD and
 other multi-spin chains require new verified multi-goal trajectories; they
-are not implemented by this continuation. The Jstris pilot currently
-uses hard-drop-only search, so tuck-dependent spin acquisition must be
-evaluated in the simulator until legal tuck execution is supported.
+are not implemented by this continuation. The default Jstris pilot remains hard-drop-only; see the optional soft-drop pilot below. Full simulator evaluation remains the primary tactical benchmark.
 
 
 ## Complete-trajectory curriculum (recommended continuation)
@@ -88,3 +86,31 @@ be legally certified and exported as a complete replay tree. This change
 does not invent new setup data. Use a new output because the resume settings
 pin the sampling mode. An update now covers one full path rather than eight
 independent decisions; the two update counts are not directly comparable.
+
+
+## Jstris soft-drop pilot
+
+The optional `--allow-soft-drop` flag enables unrestricted simulator search
+for the local Jstris pilot, including the initial decision, post-hold
+decision and movement replans. Existing calibration files default to the
+Down arrow for soft drop; set `--soft-drop-key S` (or the actual binding)
+if different. The key must be distinct from the other controls. Use a
+finite soft-drop speed and verify the binding in a permitted local game.
+Instant soft drop can skip the intermediate row needed by a tuck.
+Every tap retains the existing foreground/stop checks. An observed
+multi-row fall consumes only the corresponding consecutive down commands;
+a missed tap is retried within a strict bound. The client replays the
+remaining path to verify the predicted board and spin/attack before
+locking, or stops/replans on disagreement. Queue advance cancels stale
+inputs. This is an experimental feature, not a Windows-tested guarantee
+of every SRS kick, lock-delay behavior or spin-scoring rule.
+
+```powershell
+python -m unittest discover -s tests -p "test_visual_client.py"
+python -m external_clients.jstris_visual --gui --model best_models/opens_recovery_20000/model.pth --inference-device cuda --capture-backend mss-region --debug-events-only --pause-passive-preview --allow-soft-drop
+```
+
+Start at low PPS with debug enabled. Compare verified placements, actual
+spin/attack statistics, soft_drop_taps, soft_drop_rows_consumed,
+soft_drop_retries, and model_replans. Remove the opt-in flag for the
+previous hard-drop-only fallback. No public-room use.

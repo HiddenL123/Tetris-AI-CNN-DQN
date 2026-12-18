@@ -327,6 +327,7 @@ class Panel:
                         'model': args.model.name, 'pps': args.pps,
                         'reaction_ms': args.reaction_ms, 'max_pieces': args.max_pieces,
                         'practice_garbage': args.practice_garbage,
+                        'allow_soft_drop': getattr(args,'allow_soft_drop',False),
                         'model_preparation_seconds': args.prepared_model.timings,
                     }, record_video=not getattr(args,'debug_events_only',False),capture_backend=getattr(args,'capture_backend','pillow'))
                     report, activity = args.report, args.activity

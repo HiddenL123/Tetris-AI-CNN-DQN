@@ -278,3 +278,64 @@ class StartupTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class SoftDropClientTests(unittest.TestCase):
+    def test_full_search_opt_in(self):
+        image,config=frame()
+        model=Mock(recovery_weight=1.,observation_version=4)
+        model.batch_predict.side_effect=lambda states,device:np.zeros(len(states))
+        env=environment(observe(image,config,np.zeros((20,10))),model)
+        with patch.object(env,'get_next_states',wraps=env.get_next_states) as search:
+            choose(env,model,allow_hold=False,allow_soft_drop=True)
+            search.assert_called_once_with(include_hold=False,allow_soft_drop=True)
+
+    def test_measured_extra_fall_consumes_down_prefix(self):
+        import copy
+        from external_clients.jstris_visual import execute_observed
+        image,config=frame()
+        config['allow_soft_drop']=True
+        model=Mock(recovery_weight=1.,observation_version=4)
+        env=environment(observe(image,config,np.zeros((20,10))),model)
+        path=['s','s','s','a',' ']
+        predicted=copy.deepcopy(env)
+        predicted.play_moves(None,mode='realistic',move_seq=path)
+        # A real down tap may descend three rows instead of one.
+        frames=[image,frame(y=5)[0],frame(x=2,y=5)[0]]
+        keyboard=Mock()
+        metrics={}
+        with patch('external_clients.jstris_visual.screenshot',side_effect=frames):
+            _,cancelled,_,keys=execute_observed(config,env,path,predicted,model,keyboard,metrics=metrics)
+        self.assertFalse(cancelled)
+        self.assertEqual(keys,['s','a',' '])
+        self.assertEqual(metrics['soft_drop_rows_consumed'],2)
+        self.assertEqual(metrics['soft_drop_taps'],1)
+        self.assertEqual(metrics['model_replans'],0)
+
+    def test_missed_soft_drop_is_retried_from_visible_pose(self):
+        import copy
+        from external_clients.jstris_visual import execute_observed
+        image,config=frame()
+        config['allow_soft_drop']=True
+        model=Mock(recovery_weight=1.,observation_version=4)
+        env=environment(observe(image,config,np.zeros((20,10))),model)
+        path=['s','a',' ']
+        predicted=copy.deepcopy(env)
+        predicted.play_moves(None,mode='realistic',move_seq=path)
+        frames=[image,image,frame(y=3)[0],frame(x=2,y=3)[0]]
+        metrics={}
+        with patch('external_clients.jstris_visual.screenshot',side_effect=frames):
+            _,cancelled,_,keys=execute_observed(config,env,path,predicted,model,Mock(),metrics=metrics)
+        self.assertFalse(cancelled)
+        self.assertEqual(keys,['s','s','a',' '])
+        self.assertEqual(metrics['soft_drop_retries'],1)
+
+    def test_disabled_soft_drop_fails_before_input(self):
+        from external_clients.jstris_visual import execute_observed
+        image,config=frame()
+        model=Mock(recovery_weight=1.,observation_version=4)
+        env=environment(observe(image,config,np.zeros((20,10))),model)
+        keyboard=Mock()
+        with self.assertRaises(DetectionError):
+            execute_observed(config,env,['s',' '],None,model,keyboard)
+        keyboard.tap.assert_not_called()

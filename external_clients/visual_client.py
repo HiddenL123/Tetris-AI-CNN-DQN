@@ -185,12 +185,27 @@ def environment(observation,model,combo=-1,b2b=0,clock=0.):
 
 
 @profiled('plan')
-def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initial'):
-    candidates=timed_call('candidate_search',env.get_next_states,include_hold=allow_hold,allow_soft_drop=False)
+def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initial',allow_soft_drop=False):
+    candidates=timed_call('candidate_search',env.get_next_states,include_hold=allow_hold,allow_soft_drop=allow_soft_drop)
+    # Unrestricted search was designed for fresh spawns. During a measured
+    # mid-piece replan, the previous successful rotation is still the last
+    # non-down movement. Correct the no-new-movement candidate's features.
+    if allow_soft_drop and env.last_move=='rotate':
+        for action,(state,seq) in list(candidates.items()):
+            pos,rot,held,last=action
+            if held or any(key not in ('s',' ') for key in seq) or last=='rotate':
+                continue
+            board,_=env._simulate_placement(TETROMINOS[env.current_piece][rot],pos)
+            garbage=env.garbage_queue[0] if env.garbage_queue else 0
+            corrected=env._get_board_props(board,(*pos,rot,env.current_piece,garbage),last_move='rotate')
+            del candidates[action]
+            key=(pos,rot,False,'rotate')
+            if key not in candidates or len(seq)<len(candidates[key][1]):
+                candidates[key]=(corrected,seq)
     entries=list(candidates.items())
-    if any('s' in value[1] for _,value in entries):
+    if not allow_soft_drop and any('s' in value[1] for _,value in entries):
         raise DetectionError('Restricted search produced an unsupported movement')
-    if not entries:raise DetectionError('No supported placement; soft-drop tucks are disabled in this prototype')
+    if not entries:raise DetectionError('No supported placement')
     values=timed_call('model_inference',model.batch_predict,[v[0] for _,v in entries],device)
     selected=int(np.argmax(values))
     action,(_,sequence)=entries[selected]
@@ -198,7 +213,7 @@ def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initia
     timed_call('prediction_replay',predicted.play_moves,action,mode='realistic',move_seq=sequence)
     if audit is not None:
         from .decision_audit import decision_payload,safe_emit
-        safe_emit(audit,'model_decision',lambda:decision_payload(env,model,entries,values,selected,predicted,len(candidates),audit_stage,search_mode='hard_drop_only'))
+        safe_emit(audit,'model_decision',lambda:decision_payload(env,model,entries,values,selected,predicted,len(candidates),audit_stage,search_mode='soft_drop_enabled' if allow_soft_drop else 'hard_drop_only'))
     if any(any(row) for row in predicted.board[:2]) or predicted.game_over:
         raise DetectionError('Predicted top-out/hidden occupancy; stop rather than assume unseen cells')
     return action,list(sequence),predicted
@@ -219,7 +234,8 @@ def same_landing(env,remaining,predicted):
     except RuntimeError:
         return False
     return (not trial.game_over and trial.board==predicted.board
-            and trial.combo==predicted.combo and trial.back_to_back==predicted.back_to_back)
+            and trial.combo==predicted.combo and trial.back_to_back==predicted.back_to_back
+            and trial.last_spin==predicted.last_spin and trial.last_attack==predicted.last_attack)
 
 
 @profiled('lock_reconciliation')
