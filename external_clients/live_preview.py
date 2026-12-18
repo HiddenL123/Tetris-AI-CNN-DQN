@@ -2,8 +2,9 @@
 from dataclasses import dataclass
 
 import numpy as np
+import cv2
 
-from .visual_client import DetectionError, color_ids, crop, piece_in_box
+from .visual_client import DetectionError, HUES, crop, piece_in_box
 
 
 @dataclass(frozen=True)
@@ -17,11 +18,22 @@ class PreviewFrame:
         return int(np.count_nonzero(self.cells == -2))
 
 
+def preview_color_ids(rgb):
+    """Conservative display-only palette; unknown colors stay unknown."""
+    hsv = cv2.cvtColor(np.asarray(rgb, dtype=np.uint8), cv2.COLOR_RGB2HSV)
+    delta = np.abs(hsv[..., 0, None].astype(float) - HUES)
+    delta = np.minimum(delta, 180 - delta)
+    labels = delta.argmin(-1).astype(np.int8)
+    labels[(hsv[..., 1] < 110) | (hsv[..., 2] < 100) | (delta.min(-1) > 9)] = -2
+    labels[hsv[..., 2] < 55] = -1
+    return labels
+
+
 def preview_cells(image, rect):
     """Vote on each cell independently; retain readable cells on a bad frame."""
     patch = crop(image, rect)
     height, width = patch.shape[:2]
-    labels = color_ids(patch)
+    labels = preview_color_ids(patch)
     cells = np.full((20, 10), -2, dtype=np.int8)
     for r in range(20):
         y0, y1 = int((r + .3) * height / 20), int((r + .7) * height / 20)
@@ -56,23 +68,17 @@ def preview_frame(image, config):
 
 
 def capture_preview(config, client):
-    """Capture only the calibrated, focused window; no keyboard API is invoked."""
-    from .jstris_visual import windows, title, geometry, screenshot, check_client
+    """Read the calibrated regions of the desktop regardless of foreground focus.
+
+    No window activation or keyboard calls. If obscured, results are only raw
+    pixels, not a verified game state. Absolute regions require recalibration
+    after movement or resizing.
+    """
+    from .jstris_visual import screenshot
 
     if config.get('client', 'jstris') != client:
         raise DetectionError('Wrong calibration profile; recalibrate this client')
-    user = windows()
-    hwnd = user.GetForegroundWindow()
-    check_client(title(user, hwnd), client)
-    if geometry(user, hwnd) != config['window_rect']:
-        raise DetectionError('Window moved or resized; recalibrate')
     image = screenshot()
     if list(image.shape[:2]) != config['screen_size']:
         raise DetectionError('Screen geometry changed; recalibrate')
-    # Discard a screenshot if focus or geometry changed during capture.
-    if user.GetForegroundWindow() != hwnd:
-        raise DetectionError('Focus changed during capture; waiting for next frame')
-    check_client(title(user, hwnd), client)
-    if geometry(user, hwnd) != config['window_rect']:
-        raise DetectionError('Window moved during capture; recalibrate')
     return preview_frame(image, config)
