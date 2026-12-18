@@ -1,0 +1,3 @@
+# Retired scripts
+
+Historical source snapshots, not executable entry points. `enable_solo_softdrop` is superseded by the supported opt-in `--allow-soft-drop` flag. The fixed December 3 overnight classic-small launcher and its compatibility wrapper are retired from active use. No dataset, weight, output or engine dependency is removed. Original paths and executable versions remain available in Git commit `df735c89abe1c4442857066490e35c4c50fa7d29`. Do not execute historical source without checking its assumptions. Other compatibility modules remain for checkpoint imports. Local active processes were not inspected.

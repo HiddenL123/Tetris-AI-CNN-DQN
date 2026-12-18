@@ -1,6 +1,7 @@
 # Project instructions
 
 ## Goal and current baseline
+- December 18 current tactical comparison: start all arms from `best_models/opens_recovery_20000/model.pth` with fresh Adam; see [the matched APP experiment](docs/app_curriculum_comparison.md). Earlier acquisition continuation instructions below are historical, not authorization to restart them. Preserve all prior models and banks.
 - December 14: full-state continuation of `logs/external-training-20261213/run01/` is authorized to 25,000 total external-curriculum updates (retention 0, unchanged objective/sampling). Report every 500 updates; select by natural success, then safety, then certified first action. See `extended_evaluation_plan.json` in that run for post-training-only diagnostics. Do not start a subsequent training phase automatically.
 - Current acquisition priority (December 13): external puzzles/backwards demonstrations only. Natural collection was explicitly stopped; never automatically resume it or use it as a fallback. No natural training, RL or PBT is authorized by the acquisition task. Preserve the natural bank and its evaluation splits.
 - Build a strong multiplayer Tetris CNN with purposeful offense, safe recovery and adaptable tactics, not just passive survival.

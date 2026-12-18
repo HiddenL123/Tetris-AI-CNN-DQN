@@ -1,5 +1,7 @@
 # Multiplayer Tetris CNN
 
+Current tactical experiment: [matched APP curriculum comparison](docs/app_curriculum_comparison.md).
+
 Train the small win forecast with `python -m evaluation.win_probability --output logs/new-win-forecast`.
 Use `python -m evaluation.win_probability --predict logs/new-win-forecast/model.json --players s1_round_20000 pilot_primary_10k_classic` for probabilities conditional on a decided game. The model averages each player's statistics from separate ladder games. The final-totals comparison in the report is retrospective only. The stability check resamples 6 or 12 decided games 500 times per eligible held-out model and compares forecasts to another seed's decided win rate. It assumes known reference opponents.
 
@@ -213,19 +215,9 @@ python -m evaluation.diagnostics.evaluate_no_pressure logs/repertoire/v4_v5_base
 
 Use a new output directory. Add `--render` for movement playback. Results and per-placement board health are saved as JSON and JSONL. The opponent context stays empty at nominal 1 PPS; the usual clock advances. Reaching the cap does not establish indefinite survival.
 
-### Overnight controlled experiments
+### Historical overnight experiment
 
-```powershell
-python -m rl.experiments.run_overnight_experiments --output logs/overnight-stacking-small-20261203
-```
-
-Use a new output directory. The supervisor runs 180 capped stacking/pressure games and selected failure probes, then fresh 100k-step `classic_small` training, then matched 99-game panels. Only one workload runs at a time; a failed stage stops the queue. `status.json` tracks stages and child PID. Diagnostic results are in `diagnostics/results.json`; training graphs are under `training/`.
-
-`classic_small` changes only the classic CNN board projection from256 to128 units; the convolution stack and128-unit output branches stay unchanged. The architecture is checkpoint-tagged; ordinary resume cannot switch architectures.
-
-```powershell
-python -m tensorboard.main --logdir logs/overnight-stacking-small-20261203/training --port 6015
-```
+The December 3 classic-small overnight supervisor is retired; its source is preserved in `archive/retired_scripts/` and its results remain in the original logs. Use the current canonical training and evaluation commands for new experiments.
 
 ### Longer recovery training and experimental planning
 
