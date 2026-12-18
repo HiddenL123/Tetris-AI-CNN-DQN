@@ -2,7 +2,7 @@ import unittest
 import numpy as np
 
 from external_clients.jstris_palette import (
-    SOLID, GHOST, pixel_ids, classify_board, classify_slot, frame_status,
+    SOLID, GHOST, GARBAGE, GARBAGE_RGB, pixel_ids, classify_board, classify_slot, frame_status,
 )
 
 
@@ -25,6 +25,19 @@ class JstrisPaletteTests(unittest.TestCase):
         image[108:132] = [28,28,28]
         self.assertEqual(frame_status(classify_board(image),-1,(0,1,2,3,4)),
                          'Overlay or uncertain board')
+
+    def test_measured_garbage_is_not_ghost_or_gray_mask(self):
+        self.assertEqual(int(pixel_ids(GARBAGE_RGB)), GARBAGE)
+        self.assertEqual(int(pixel_ids(np.array([128,128,128]))), -2)
+        self.assertEqual(int(pixel_ids(np.array([106,106,106]))), -2)
+        board = np.zeros((240,120,3),np.uint8)
+        board[-48:] = GARBAGE_RGB
+        board[-48:,96:108] = 0
+        cells = classify_board(board)
+        self.assertEqual(int(np.count_nonzero(cells == GARBAGE)),36)
+        self.assertEqual(frame_status(cells,-1,(0,1,2,3,4)),
+                         'Gray garbage visible (unverified)')
+        self.assertIsNone(classify_slot(np.full((20,20,3),153,np.uint8)))
 
     def test_preview_requires_solid_color(self):
         image = np.zeros((32,32,3), np.uint8)
