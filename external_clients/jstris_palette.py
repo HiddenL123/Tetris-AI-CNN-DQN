@@ -58,3 +58,26 @@ def frame_status(cells, hold, queue):
     if not np.any((cells >= 0) & (cells < 7)):
         return 'Empty board / waiting for visible piece'
     return 'Readable board (unverified)'
+
+
+def possible_round_end(patch):
+    """Conservative signature of the dimmed Jstris placement overlay.
+
+    The recorded end screen contains broad RGB106 gray, a dark center
+    band, and orange/white text. This is only a reason to stop: it does
+    not certify a result, infer rank, or interpret the overlay as blocks.
+    Unrecognized overlays still fail the normal palette checks.
+    """
+    rgb=np.asarray(patch,dtype=np.int16)
+    if rgb.ndim!=3 or rgb.shape[2]!=3 or min(rgb.shape[:2])<40:
+        return False
+    h,w=rgb.shape[:2]
+    dim=np.max(np.abs(rgb-106),axis=2)<=5
+    if float(dim.mean())<.35:
+        return False
+    middle=rgb[h*3//8:h*5//8,w//8:w*7//8]
+    r,g,b=np.moveaxis(middle,-1,0)
+    dark=(np.max(np.abs(middle-35),axis=2)<=8)
+    orange=(r>160)&(g>80)&(g<200)&(b<70)
+    white=np.min(middle,axis=2)>190
+    return bool(dark.mean()>.20 and orange.mean()>.002 and white.mean()>.002)
