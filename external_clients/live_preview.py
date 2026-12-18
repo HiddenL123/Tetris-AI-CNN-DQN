@@ -15,6 +15,8 @@ class PreviewFrame:
     queue: tuple
     first_unknown_rgb: tuple | None = None
     status: str = 'Raw board (unverified)'
+    meter_fraction: float | None = None
+    opponent_cells: np.ndarray | None = None
 
     @property
     def garbage_count(self):
@@ -85,7 +87,18 @@ def preview_frame(image, config):
     hold = _piece(image, config['hold'], empty_allowed=True, client=client)
     queue = tuple(_piece(image, box, client=client) for box in config['queue'])
     status = jstris_palette.frame_status(cells, hold, queue)
-    return PreviewFrame(cells, hold, queue, first_rgb, status)
+    meter_fraction = None
+    opponent_cells = None
+    if 'garbage_meter' in config and 'garbage_meter_reference' in config:
+        from .calibration_regions import meter_change
+        try:
+            meter_fraction = meter_change(image,config['garbage_meter'],config['garbage_meter_reference'])
+        except ValueError:
+            pass
+    if 'opponent_board' in config:
+        opponent_cells = (jstris_palette.classify_board(crop(image,config['opponent_board']))
+                          if client == 'jstris' else preview_cells(image,config['opponent_board']))
+    return PreviewFrame(cells, hold, queue, first_rgb, status, meter_fraction, opponent_cells)
 
 
 def capture_preview(config, client):
