@@ -17,11 +17,14 @@ COLORS = ['#41d9ec', '#bc83ff', '#ffac55', '#629afa', '#ff6972', '#66d491', '#f8
 
 
 class Output:
-    def __init__(self, events):
+    def __init__(self, events, debug=None):
         self.events = events
+        self.debug = debug
 
     def write(self, text):
         self.events.put(('text', text))
+        if self.debug is not None and text.strip():
+            self.debug.event('console', text=text)
         return len(text)
 
     def flush(self):
@@ -83,6 +86,10 @@ class Panel:
             self.controls.append(button)
         self.cancel = ttk.Button(actions, text='Stop', command=self.stop.set, state='disabled')
         self.cancel.pack(side='right')
+        self.debug_mode = tk.BooleanVar(value=False)
+        debug = ttk.Checkbutton(actions, text='Debug mode', variable=self.debug_mode)
+        debug.pack(side='left', padx=(0, 8))
+        self.controls.append(debug)
         ttk.Label(body, text='Session log', font=('Segoe UI', 10, 'bold')).grid(row=8, column=0, sticky='w', pady=(16, 4))
         self.log = tk.Text(body, width=62, height=10, wrap='word', state='disabled',
                            bg='#142135', fg='#dce8f5', relief='flat', padx=10, pady=8)
@@ -228,6 +235,7 @@ class Panel:
         self.stop.clear()
         args.stop = self.stop
         args.report = lambda seen: self.events.put(('board', seen))
+        args.debug_mode = mode == 'play' and self.debug_mode.get()
         args.start_on_focus = True  # GUI confirmation is the one-time authorization
         args.activity = lambda message: self.events.put(('activity', message))
         self.set_busy(True)
@@ -236,12 +244,46 @@ class Panel:
         Thread(target=self.worker, args=(args,)).start()
 
     def worker(self, args):
+        debug = None
+        outcome = 'Dispatch returned; see event timeline'
         try:
-            with redirect_stdout(Output(self.events)):
+            if getattr(args, 'debug_mode', False):
+                try:
+                    from .debug_session import DebugSession
+                    config = json.loads(args.config.read_text(encoding='utf-8'))
+                    debug = DebugSession(config, args.client, settings={
+                        'model': args.model.name, 'pps': args.pps,
+                        'reaction_ms': args.reaction_ms, 'max_pieces': args.max_pieces,
+                    })
+                    report, activity = args.report, args.activity
+                    def report_debug(seen):
+                        debug.observation(seen)
+                        report(seen)
+                    def activity_debug(message):
+                        debug.event('activity', message=message)
+                        activity(message)
+                    args.report = report_debug
+                    args.activity = activity_debug
+                    args.debug_event = debug.event
+                    debug.start()
+                    self.events.put(('text', '\nDebug mode: recording masked session locally.\n'))
+                except Exception as error:
+                    self.events.put(('text', f'\nDebug recording setup failed: {error}\n'))
+            with redirect_stdout(Output(self.events, debug)):
                 self.dispatch(args)
         except Exception as error:
+            outcome = 'Exception: ' + str(error)
+            if debug is not None:
+                debug.event('exception', message=str(error))
             self.events.put(('text', f'\nStopped: {error}\n'))
         finally:
+            if debug is not None:
+                try:
+                    self.events.put(('text', '\nFinalizing debug ZIP...\n'))
+                    archive = debug.finish(outcome)
+                    self.events.put(('text', f'\nDebug archive: {archive}\nReview before sharing.\n'))
+                except Exception as error:
+                    self.events.put(('text', f'\nDebug archive failed: {error}\nPartial files: {debug.folder}\n'))
             self.events.put(('done', None))
 
     def poll(self):
