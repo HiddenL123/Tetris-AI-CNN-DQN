@@ -166,3 +166,7 @@ Regression tests:
 python -m unittest discover -s tests -p "test_restricted_placement_search.py" -v
 python -m unittest discover -s tests -p "test_practice_garbage.py" -v
 ```
+
+### Round-end diagnostics
+
+A likely dimmed Jstris result overlay is recognized during an active session before queue decoding or movement verification. It stops the session and records `round_end` rather than treating the overlay as garbage or a generic unreadable cell. Recognition is conservative, not an authoritative result/rank detector; other overlays still fail closed. Startup still waits for a fresh game, including when the previous result screen is visible. Raw `placement_comparison` arrays are retained and accompanied by `original_after_garbage` and `final_after_garbage`, which compare predictions after the verified insertion. Hidden-cell loss is never masked by this diagnostic. No input-rate or candidate-selection changes are made. Test: `python -m unittest discover -s tests -p "test_round_end_audit.py" -v`.
