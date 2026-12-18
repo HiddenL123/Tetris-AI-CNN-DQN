@@ -12,6 +12,7 @@ class PreviewFrame:
     cells: np.ndarray  # -1 empty, -2 unknown, 0..6 recognized piece colors
     hold: int | None
     queue: tuple
+    first_unknown_rgb: tuple | None = None
 
     @property
     def unknown_count(self):
@@ -60,10 +61,24 @@ def preview_frame(image, config):
     """Allow partial board/hold/preview recognition; do not guess active pose."""
     if len(config['queue']) != 5:
         raise DetectionError('Exactly five preview rectangles must be calibrated')
+    cells = preview_cells(image, config['board'])
+    # Report the median RGB at the first uncertain cell, rather than silently
+    # treating a ghost, shadow, animation or off-palette pixel as empty.
+    unknown = np.argwhere(cells == -2)
+    first_rgb = None
+    if len(unknown):
+        r, c = map(int, unknown[0])
+        patch = crop(image, config['board'])
+        h, w = patch.shape[:2]
+        sample = patch[int((r+.3)*h/20):int((r+.7)*h/20),
+                       int((c+.3)*w/10):int((c+.7)*w/10)]
+        if sample.size:
+            first_rgb = tuple(map(int, np.median(sample.reshape(-1, 3), axis=0)))
     return PreviewFrame(
-        preview_cells(image, config['board']),
+        cells,
         _piece(image, config['hold'], empty_allowed=True),
         tuple(_piece(image, box) for box in config['queue']),
+        first_rgb,
     )
 
 
