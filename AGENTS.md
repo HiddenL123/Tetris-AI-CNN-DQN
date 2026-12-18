@@ -16,7 +16,7 @@
 - Run workflows from the repository root with `python -m <package.module>`; data/output paths remain repository-relative. Root launchers, `scripts/` and `tetris_external_curriculum/` retain thin compatibility wrappers only. New imports must use canonical packages. Preserve old aliases for pickled class references; do not duplicate implementations.
 - Start with Git status and directory listings, then targeted searches. Do not read every source file or reconstruct history from logs. Never load checkpoints, dataset shards, generated JSON, third-party trees or build outputs merely to understand repository structure. Read only relevant documentation sections.
 - Preserve `datasets/`, `best_models/`, `benchmarks/`, `ratings/`, `logs/` and `external/` artifacts in place. See `docs/curriculum.md` for the current pipeline and limitations.
-- `best_models/`: protected model archive; `logs/`: local run artifacts; `tests/`: regression tests; `docs/`: methods and experiment history.
+- `best_models/`: protected model archive; `logs/`: local training/evaluation artifacts; `client_data/`: ignored external-client calibration, recordings and diagnostics; `tests/`: regression tests; `docs/`: methods and experiment history.
 - Generalize existing code before adding another hardcoded runner. Keep README and CLI help synchronized. Avoid unnecessary class/module renames because full checkpoints serialize Python objects.
 
 ## Model and training safety
