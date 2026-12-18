@@ -227,8 +227,12 @@ def train(a):
     guided = None
     if getattr(a,'guided_controls',None):
         if getattr(a,'flexible_app',False):
-            from curriculum.flexible import Flexible
-            guided = Flexible(a,bank,refs,model)
+            if a.comparison_arm:
+                from curriculum.comparison import Comparison
+                guided = Comparison(a,bank,refs,model)
+            else:
+                from curriculum.flexible import Flexible
+                guided = Flexible(a,bank,refs,model)
             eligible=[ref for group in guided.groups.values() for ref in group]
             tr_eval=choose(eligible,min(len(eligible),a.eval_n),a.seed+2)
         else:
@@ -246,6 +250,7 @@ def train(a):
         if a.device=='cuda': torch.cuda.set_rng_state_all(ck['cuda_rng'])
         start=ck['step']; history=ck['history']; best=ck['best']
         if getattr(a,'flexible_app',False): guided.restore_report(history)
+        if a.comparison_arm: guided.restore_state(ck['comparison_state'])
     atomic_json(a.output/'config.json',settings)
     updates=a.updates or max(1,round(a.epochs*len(refs)/a.batch)); window=[]
     if updates<start: raise ValueError('Target updates below resumed step')
@@ -298,6 +303,7 @@ def train(a):
         weight_save(a.output/f'model_update{step}.pth',model)
         checkpoint = dict(settings=settings,step=step,model=model.state_dict(),optimizer=opt.state_dict(),rng=rng.getstate(),torch_rng=torch.get_rng_state(),cuda_rng=torch.cuda.get_rng_state_all() if a.device=='cuda' else [],history=history,best=best)
         if head is not None: checkpoint['spatial_head'] = head.state_dict()
+        if a.comparison_arm: checkpoint['comparison_state'] = guided.extra_state()
         atomic_torch(state,checkpoint)
         if step%5000==0:
             milestone=a.output/f'training_state_update{step}.pt'
@@ -386,6 +392,9 @@ def main():
     t.add_argument('--flex-probes',type=int,default=2,help='Maximum alternative rollout probes per trajectory')
     t.add_argument('--flex-calibration',type=int,default=20,help='Fixed calibration roots per setup category')
     t.add_argument('--unknown-weight',type=float,default=2.,help='Centered frozen score preservation on uncertified moves')
+    t.add_argument('--comparison-arm',choices=['A','B','C'],help='Matched ranking / APP alternative / suffix progression experiment; requires flexible APP')
+    t.add_argument('--suffix-threshold',type=float,default=.8)
+    t.add_argument('--suffix-family-floor',type=float,default=.6)
     for k,v in [('train-n',1000),('eval-n',200),('epochs',40),('updates',0),('batch',8),('report-every',1000)]: t.add_argument('--'+k,type=int,default=v)
     for k,v in [('rate',1e-5),('margin',.12),('root-probability',.5),('retention',0.)]: t.add_argument('--'+k,type=float,default=v)
     u=common('audit'); u.add_argument('--train-n',type=int,default=0); u.add_argument('--output',type=Path)
@@ -410,6 +419,9 @@ def main():
             or not 0<=a.app_tolerance<=1 or not 1<=a.flex_probes<=8
             or a.flex_calibration<1 or not 0<=a.unknown_weight<float('inf')):
         p.error('Flexible APP requires guided controls, no legacy trajectory/spatial/retention/mining mode, and valid flexible parameters')
+    if a.command=='train' and a.comparison_arm and (not a.flexible_app or not 0<a.rate<=3e-6
+            or not 0<=a.suffix_family_floor<=a.suffix_threshold<=1):
+        p.error('Comparison requires flexible APP, safe Adam rate and valid progression thresholds')
     globals()[a.command](a)
 
 
