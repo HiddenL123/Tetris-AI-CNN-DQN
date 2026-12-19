@@ -3,6 +3,7 @@ import argparse
 import copy
 import math
 import random
+import shutil
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -326,6 +327,20 @@ def selection(r):
             r['validation']['generated_app'],r['families']['opening']['generated_app'])
 
 
+def resume_plan(original,requested):
+    """The original experiment identity is immutable; only budget and arm subset may change."""
+    def identity(plan):
+        return dict(plan,args={k:v for k,v in plan['args'].items()
+                               if k not in ('updates','anchor_weights')})
+    if identity(original)!=identity(requested):
+        raise ValueError('Resume configuration changed (only --updates and an original arm subset may change)')
+    if not set(requested['args']['anchor_weights']).issubset(original['args']['anchor_weights']):
+        raise ValueError('Resume may only select arms from the original plan')
+    if requested['args']['updates']<original['args']['updates']:
+        raise ValueError('Cannot reduce the original update budget')
+    return original
+
+
 def run_arm(a,data,controls,weight,settings):
     bank.seed_all(a)
     champion=load_multiplayer_weights(a.weights,a.device).eval()
@@ -347,6 +362,17 @@ def run_arm(a,data,controls,weight,settings):
         torch.set_rng_state(ck['torch_rng'])
         if a.device=='cuda':torch.cuda.set_rng_state_all(ck['cuda_rng'])
     elif any(folder.iterdir()):raise FileExistsError('Incomplete arm without resume state')
+    if a.updates<start:
+        raise ValueError(f'Target {a.updates} is below the saved step {start}')
+    if state.exists() and a.updates>start and start>=settings['args']['updates']:
+        # Preserve the complete state at the continuation boundary. The original
+        # milestone weights already exist; this also retains optimizer and replay.
+        archive=folder/f'training_state_update{start}.pt'
+        if not archive.exists():
+            temporary=archive.with_suffix('.pt.tmp')
+            shutil.copy2(state,temporary)
+            temporary.replace(archive)
+    print('V7_TRAIN_START',weight,dict(step=start,target=a.updates,resume=a.resume),flush=True)
     def report(step):
         nonlocal best
         r=trainer.report(model,step);history.append(r);key=selection(r)
@@ -377,11 +403,11 @@ def main():
     p.add_argument('--backend',choices=['native','auto','python'],default='native')
     p.add_argument('--threads',type=int,default=1)
     p.add_argument('--seed',type=int,default=75103)
-    p.add_argument('--updates',type=int,default=2000)
+    p.add_argument('--updates',type=int,default=2000,help='Total attempted updates per selected arm; may extend on resume')
     p.add_argument('--report-every',type=int,default=250)
     p.add_argument('--rate',type=float,default=3e-6)
     p.add_argument('--margin',type=float,default=.12)
-    p.add_argument('--anchor-weights',type=float,nargs='+',default=[0.,.5,1.])
+    p.add_argument('--anchor-weights',type=float,nargs='+',default=[0.,.5,1.],help='Original experiment arms, or a subset on resume')
     p.add_argument('--anchor-count',type=int,default=256)
     p.add_argument('--calibration',type=int,default=20)
     p.add_argument('--eval-n',type=int,default=100)
@@ -407,11 +433,13 @@ def main():
     with writer_lock(a.output.with_name(a.output.name+'.writer.lock')):
         a.output.mkdir(parents=True,exist_ok=True); plan=a.output/'plan.json'
         if plan.exists():
-            if not a.resume or bank.read_json(plan)!=settings:raise ValueError('Use identical settings and --resume or new output')
+            if not a.resume:raise ValueError('Use --resume or a new output')
+            settings=resume_plan(bank.read_json(plan),settings)
         else:
             if a.resume or any(a.output.iterdir()):raise ValueError('No matching run to resume')
             bank.atomic_json(plan,settings)
-        result={}
+        comparison=a.output/'comparison.json'
+        result=bank.read_json(comparison) if comparison.exists() else {}
         for weight in a.anchor_weights:
             if bank.digest(a.weights)!=settings['weights'] or bank.Bank(a.bank,1).signature()!=settings['bank'] or bank.Bank(a.controls,1).signature()!=settings['controls']:raise ValueError('Inputs changed')
             result[str(weight)]=run_arm(a,data,controls,weight,settings)
