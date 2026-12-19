@@ -45,6 +45,9 @@ def attack(start,end):
 
 
 def endpoint(start,end,reference,n,horizon):
+    if n!=horizon and end.outcome!='loss':
+        # A truncated win, cap or draw is not a comparable fixed-horizon failure.
+        return None
     return (n==horizon and engine.safe(end,reference,start),attack(start,end))
 
 
@@ -89,7 +92,7 @@ def search_outcomes(root,entries,model,a,horizon,reference,chosen,rng):
     frontier=[]
     def save(first,end,n):
         result=endpoint(root,end,reference,n,horizon)
-        if first not in results or result>results[first]: results[first]=result
+        if result is not None and (first not in results or result>results[first]): results[first]=result
     def merit(env,e,score):
         h,z=engine.health(env.player)
         return .25*attack(root,env)+float(score)+.06*engine.slot_score(e[1][0])-.025*h-.01*z
@@ -155,22 +158,29 @@ class Trainer:
                 (self.anchors if i<a.anchor_count else self.audit).append((parts,q))
         selected=set(selected)
         # No new dataset collection. Use ordinary train snapshots only, never eval.
-        self.natural=[r for r in refs if r not in selected and controls.get(r)['key'] not in protected]
+        # Conservatively exclude entire overlapping shards, avoiding loading every
+        # natural control shard merely to choose a starting reference.
+        safe_shards={m['file'] for m in controls.meta if not protected.intersection(m['keys'])}
+        self.natural=[r for r in refs if r not in selected and r[0] in safe_shards]
         if not self.natural:raise ValueError('No natural roll-in roots')
         self.rng=random.Random(a.seed+500)
         self.route=random.Random(a.seed+501)
         self.search_rng=random.Random(a.seed+502)
         self.anchor_rng=random.Random(a.seed+503)
+        self.replay_rng=random.Random(a.seed+504)
+        self.pairs=[]
         self.counts=Counter()
         self.losses=[]
 
     def state(self):
         return dict(horizons=self.horizons,rng=self.rng.getstate(),route=self.route.getstate(),
-                    search_rng=self.search_rng.getstate(),anchor_rng=self.anchor_rng.getstate())
+                    search_rng=self.search_rng.getstate(),anchor_rng=self.anchor_rng.getstate(),
+                    replay_rng=self.replay_rng.getstate(),pairs=self.pairs)
 
     def restore(self,s):
         self.horizons=s['horizons']
-        for k in ('rng','route','search_rng','anchor_rng'):getattr(self,k).setstate(s[k])
+        for k in ('rng','route','search_rng','anchor_rng','replay_rng'):getattr(self,k).setstate(s[k])
+        self.pairs=s['pairs']
 
     @torch.no_grad()
     def example(self,model):
@@ -220,7 +230,11 @@ class Trainer:
         target=max(0,attack(state,demo)) if demo is not None else None
         offpath=teacher_keys is None or any(trace[i][1][trace[i][2]][0]!=teacher_keys[i] for i in range(depth))
         self.counts['off_path_states']+=int(offpath)
-        outcomes={chosen:endpoint(state,end,reference,len(trace)-depth,left)}
+        actual=endpoint(state,end,reference,len(trace)-depth,left)
+        if actual is None:
+            self.counts['truncated_neutral_rollouts']+=1
+            return None
+        outcomes={chosen:actual}
         if teacher_keys is not None and not offpath:
             teacher_index=next((i for i,e in enumerate(es) if e[0]==teacher_keys[depth]),None)
             if teacher_index is not None:
@@ -241,16 +255,24 @@ class Trainer:
         # Pair only; other candidate Q-values are not explicitly suppressed.
         gap=max(0,outcomes[good][1]-outcomes[bad][1])/left
         margin=a.margin*max(.25,min(1.,gap/.5))
-        return compact([e[1][0] for e in es]),good,bad,margin
+        return compact([es[good][1][0],es[bad][1][0]]),margin
 
     def update(self,model,opt,weight):
         with preserve_rng():example=self.example(model)
+        if example is not None:
+            self.pairs.append(example)
+            if len(self.pairs)>self.a.replay_size:self.pairs.pop(0)
+        # One paired training decision per attempt; occasionally replay a
+        # verified prior comparison, including when search finds no new pair.
+        if self.pairs and (example is None or self.replay_rng.random()<.2):
+            example=self.replay_rng.choice(self.pairs)
+            self.counts['replayed_pairs']+=1
         model.train(); opt.zero_grad(set_to_none=True)
         loss=0.
         if example is not None:
-            parts,good,bad,margin=example
+            parts,margin=example
             q=model(*(torch.as_tensor(x,device=self.a.device) for x in parts)).flatten()
-            rank=F.relu(margin+q[bad]-q[good])
+            rank=F.relu(margin+q[1]-q[0])
             rank.backward();loss+=float(rank.detach())
         chosen=self.anchor_rng.sample(self.anchors,min(4,len(self.anchors)))
         if weight:
@@ -293,7 +315,7 @@ class Trainer:
             if r['success']>=self.a.threshold:self.horizons[f]=min(self.horizons[f]+1,self.maxima[f])
         result=dict(step=step,loss=sum(self.losses)/len(self.losses) if self.losses else None,
             families=families,suffix=suffix,validation=validation,control_agreement=agreement,
-            horizons_evaluated=evaluated,next_horizons=self.horizons.copy(),draws=dict(self.counts))
+            horizons_evaluated=evaluated,next_horizons=self.horizons.copy(),draws=dict(self.counts),cached_pairs=len(self.pairs))
         self.counts.clear();self.losses.clear()
         return result
 
@@ -369,15 +391,16 @@ def main():
     p.add_argument('--rollin',type=int,default=3)
     p.add_argument('--beam',type=int,default=3)
     p.add_argument('--width',type=int,default=4)
+    p.add_argument('--replay-size',type=int,default=256)
     p.add_argument('--execute',action='store_true')
     p.add_argument('--resume',action='store_true')
     a=p.parse_args()
-    if min(a.updates,a.report_every,a.threads,a.anchor_count,a.calibration,a.eval_n,a.beam,a.width,a.natural_horizon)<1:p.error('Counts must be positive')
+    if min(a.updates,a.report_every,a.threads,a.anchor_count,a.calibration,a.eval_n,a.beam,a.width,a.natural_horizon,a.replay_size)<1:p.error('Counts must be positive')
     if not 0<a.rate<=3e-6 or not 0<a.threshold<=1 or not 0<=a.app_tolerance or not a.margin>0 or a.rollin<0 or a.natural_horizon>6:p.error('Invalid settings')
     if not all(math.isfinite(w) and w>=0 for w in a.anchor_weights) or len(set(a.anchor_weights))!=len(a.anchor_weights):p.error('Invalid anchor weights')
     data=bank.Bank(a.bank,8);controls=bank.Bank(a.controls,8)
     if bank.read_json(a.bank/'complete.json')['signature']!=data.signature():raise ValueError('Incomplete or changed tactical bank')
-    settings=dict(version=1,args={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items() if k not in ('execute','resume')},
+    settings=dict(version=2,args={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items() if k not in ('execute','resume')},
         bank=data.signature(),controls=controls.signature(),weights=bank.digest(a.weights))
     print('V7_PLAN',settings,flush=True)
     if not a.execute:return
