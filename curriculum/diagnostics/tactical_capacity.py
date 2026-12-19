@@ -183,7 +183,7 @@ def agreement(model,anchors,a):
                    for s in anchors for q in forward(model,[s],a.device))/len(anchors)
 
 
-def train_arm(name,champion,packed,sets,anchors,a):
+def train_arm(name,champion,packed,sets,anchors,audit,a):
     model=copy.deepcopy(champion)
     if name=='expanded':
         torch.manual_seed(a.seed+101)
@@ -201,7 +201,7 @@ def train_arm(name,champion,packed,sets,anchors,a):
         rec=dict(step=step,loss=loss_sum/max(1,observed),elapsed_s=time.perf_counter()-start,
             params=sum(p.numel() for p in model.parameters()),
             **{k:evaluate(model,v,a) for k,v in sets.items()},
-            anchor_agreement=agreement(model,anchors[-min(32,len(anchors)):],a))
+            anchor_agreement=agreement(model,audit,a))
         history.append(rec)
         bank.atomic_json(folder/'history.json',history)
         print('RESULT',name,step, {k:v.get('all') for k,v in rec.items() if isinstance(v,dict)},flush=True)
@@ -281,15 +281,21 @@ def main():
     if bank.read_json(a.controls/'collection_config.json')['semantics']!=[champion.observation_version,champion.recovery_weight]:
         raise ValueError('Control semantics mismatch')
     anchors=[]
+    audit=[]
+    refs=bank.choose(control.controls['train'],a.anchor_count+32,a.seed+71)
+    held_keys={data.get(r)['key'] for _,r in train+held}
+    held_keys.update(key for m in data.meta if m['split']!='train' for key in m['keys'])
     with torch.no_grad():
-        for ref in bank.choose(control.controls['train'],a.anchor_count,a.seed+71):
-            row=control.get(ref); parts=compact(row['states'])
+        for i,ref in enumerate(refs):
+            row=control.get(ref)
+            if row['key'] in held_keys: raise ValueError('Control overlaps tactical roots')
+            parts=compact(row['states'])
             q=champion(*(torch.as_tensor(x,device=a.device) for x in parts)).flatten().cpu().numpy()
-            anchors.append((parts,q))
+            (anchors if i<a.anchor_count else audit).append((parts,q))
     a.output.mkdir(parents=True,exist_ok=False)
     manifest=dict(args={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()},
         bank=data.signature(),weights_sha256=bank.digest(a.weights),train=train,held=held,
-        sizes={k:len(v) for k,v in sets.items()},
+        sizes={k:len(v) for k,v in sets.items()},anchor_refs=refs[:a.anchor_count],audit_refs=refs[a.anchor_count:],
         variant_keys={k:[bank.geometry_key(c[1]) for c in v] for k,v in sets.items() if k in ('mirror','lift')})
     bank.atomic_json(a.output/'manifest.json',manifest)
     print('DIAGNOSTIC_SET',manifest['sizes'],flush=True)
@@ -304,7 +310,7 @@ def main():
     result['champion_search']=search_report(champion)
     bank.atomic_json(a.output/'diagnostics.json',result)
     for name in a.arms:
-        history,model=train_arm(name,champion,packed,sets,anchors,a)
+        history,model=train_arm(name,champion,packed,sets,anchors,audit,a)
         result[name]=dict(history=history,search=search_report(model))
         bank.atomic_json(a.output/'diagnostics.json',result)
         del model
