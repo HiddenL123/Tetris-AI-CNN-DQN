@@ -1,6 +1,6 @@
 # Multiplayer Tetris CNN
 
-Current tactical experiment: [matched APP curriculum comparison](docs/app_curriculum_comparison.md).
+Current tactical experiment: [V7 autonomous construction pilot](docs/autonomous_curriculum_v7.md), launched with `python -m scripts.run_curriculum_v7 --execute`. Prior [matched APP curriculum comparison](docs/app_curriculum_comparison.md) remains available.
 
 Train the small win forecast with `python -m evaluation.win_probability --output logs/new-win-forecast`.
 Use `python -m evaluation.win_probability --predict logs/new-win-forecast/model.json --players s1_round_20000 pilot_primary_10k_classic` for probabilities conditional on a decided game. The model averages each player's statistics from separate ladder games. The final-totals comparison in the report is retrospective only. The stability check resamples 6 or 12 decided games 500 times per eligible held-out model and compares forecasts to another seed's decided win rate. It assumes known reference opponents.

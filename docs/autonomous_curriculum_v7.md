@@ -1,0 +1,20 @@
+# V7 autonomous construction pilot
+
+Use existing trusted local banks only. Champion is unchanged. From repository root:
+
+```powershell
+python -m scripts.run_curriculum_v7
+python -u -B -m scripts.run_curriculum_v7 --execute
+```
+
+Three matched arms, anchor weights 0, .5, 1, 2000 attempted updates each, Adam 3e-6, report every 250. Resume using identical options plus --resume; latest completed report is the restart boundary. No automatic DQN, promotion or natural dataset collection. For an inexpensive integration smoke test:
+
+```powershell
+python -u -B -m scripts.run_curriculum_v7 --execute --anchor-weights 0 --updates 5 --report-every 5 --calibration 2 --eval-n 4 --anchor-count 8 --beam 2 --width 2 --output logs/v7-smoke
+```
+
+Sampling: opening 35%, natural roll-ins 30%, raised 20%, donation/triple/original 5% each. Existing natural control training snapshots supply starting states; the model makes 0–3 actual placements before a 4-placement autonomous rollout. No resumed collection, new bank or real client gameplay. Opening draws use the full construction 70% of the time, other families 25%; otherwise start from a certified suffix. Independent family suffix horizons begin at 3 or the family's maximum and progress at 80% development success. No hard shared gate. Evaluation always rolls independently without teacher moves. Full family dev roots are held out from this run's training but may have been in past champion training; existing natural validation roots are not used for training. The 32 ordinary control audit roots are separate from sampled anchors and roll-in roots.
+
+At each update, play a complete autonomous trajectory, then choose one actual state (root or later/off-path). Compare the observed continuation, any exact-prefix certified teacher continuation, and bounded beam continuations. Store best observed safe full-horizon outcome per sampled first action; prefer safe higher APP outcomes by a margin scaled to observed gain. Equivalent results are not penalized. Never rank an unprobed action as negative. An inferior observed rollout is not proof of an inferior action; search is incomplete and may use simulator futures not available to a live policy. Recovery examples after deviation may improve attack or safety without reaching the original APP target; count separately, not as equivalent certificates. No teacher correction during the autonomous rollout. This first pilot uses online pairs rather than a persistent replay bank or explicit setup detector. Many attempts may yield no pair; log actual optimizer steps and pair counts. Search is deliberately bounded; may be expensive and miss long constructions.
+
+Safety uses existing endpoint constraints and a fixed horizon, not a proof of optimality or full intermediate safety. No direct reward modifications. Model selection averages development opening success and natural validation success, then APP; keep all reports. No competitive claims before separate frozen Elo evaluation. Controls agreement is policy agreement, not match strength. For deployment, evaluate each selected model with evaluation.run_frozen_elo, and use evaluation.diagnostics.opening_transfer on independent queues. The test split stays sealed.
