@@ -362,3 +362,7 @@ Use a new output directory. Two independently seeded branches per source start a
 ```powershell
 python -m tensorboard.main --logdir logs/dqn-onehot-pbt-20261205 --port 6007
 ```
+
+### Seven-bag MCTS
+
+See [MCTS and V7.2 acquisition](docs/mcts_acquisition.md) for the opt-in planner, matched pilot (`python -m evaluation.evaluate_mcts`), and search-assisted curriculum (`python -m scripts.run_curriculum_v72 --execute`). Beam remains the default.

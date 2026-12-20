@@ -298,13 +298,13 @@ def resume_plan(original,requested):
     return original
 
 
-def run_arm(a,data,controls,rate,settings):
+def run_arm(a,data,controls,rate,settings,trainer_factory=TrajectoryTrainer):
     bank.seed_all(a)
     model=load_multiplayer_weights(a.weights,a.device).eval()
     for path in (a.bank,a.controls):
         if bank.read_json(path/'collection_config.json')['semantics']!=[model.observation_version,model.recovery_weight]:
             raise ValueError('Observation semantics mismatch')
-    trainer=TrajectoryTrainer(a,data,controls,model)
+    trainer=trainer_factory(a,data,controls,model)
     opt=torch.optim.Adam(model.parameters(),lr=rate)
     folder=a.output/f'lr_{rate:.0e}';folder.mkdir(exist_ok=True)
     state=folder/'training_state.pt';settings=dict(settings,rate=rate)
