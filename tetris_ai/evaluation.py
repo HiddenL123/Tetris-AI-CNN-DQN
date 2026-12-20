@@ -1,5 +1,6 @@
 """Unassisted, fixed-seed evaluation shared by the CLI and training monitor."""
 import statistics
+import time
 import torch
 from .multiplayer import BattleMatch, OPPONENTS
 from .rules import PROFILES
@@ -46,7 +47,7 @@ def selection_score(summary):
 
 def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                    profile="all", opponent="all", player_pps=1., discount=.99,
-                   verbose=True, planner=None, opponent_blind=False):
+                   verbose=True, planner=None, opponent_blind=False, measure_search=False):
     if episodes <= 0 or max_pieces <= 0 or not 0 < discount <= 1:
         raise ValueError("Positive episode count/cap and discount in (0,1] required")
     if profile not in ("all", *PROFILES) or opponent not in ("all", *OPPONENTS):
@@ -68,10 +69,12 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                         done, base_return, multiplier = False, 0., 1.
                         opening_q = None
                         planning_calls = planning_changes = planning_expanded = 0
+                        decision_ms=[]; tsd=tst=tetris=0; rollout_rounds=0
                         if planner is not None:
                             from .bag_search import PublicBagTracker, choose
                             tracker=PublicBagTracker(env.player.current_piece,env.player.queue)
                         while not done:
+                            decision_start=time.perf_counter() if measure_search else None
                             entries = list(env.get_next_states().items())
                             if planner is None:
                                 states=[v[0] for _,v in entries]
@@ -88,6 +91,8 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                                 planning_calls+=1
                                 planning_changes+=int(index!=info['baseline'])
                                 planning_expanded+=info['expanded']
+                                rollout_rounds+=info.get('completed_rounds',0)
+                            if measure_search:decision_ms.append((time.perf_counter()-decision_start)*1000.)
                             action, (state, sequence) = entries[index]
                             draws=1+int(action[2] and env.player.held_piece==-1)
                             base_q = chosen_q + (float(state[1][-1])
@@ -95,6 +100,11 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                             if opening_q is None:
                                 opening_q = base_q
                             _, done = env.step(action, sequence, mode="realistic", render=render)
+                            if measure_search:
+                                p=env.player
+                                tsd+=int(p.last_spin=="T Full" and p.last_lines==2)
+                                tst+=int(p.last_spin=="T Full" and p.last_lines==3)
+                                tetris+=int(p.last_lines==4)
                             if planner is not None and not done:
                                 tracker.advance(env.player.queue,draws)
                             base_return += multiplier * env.last_reward_parts["base"]
@@ -109,6 +119,12 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                             result.update(observation_adapter='mask_opponent_summaries',
                                           planner=planner,planning_calls=planning_calls,
                                           planning_changes=planning_changes,planning_expanded=planning_expanded)
+                        if measure_search:
+                            ordered=sorted(decision_ms)
+                            result.update(decision_ms_mean=statistics.mean(ordered),
+                                decision_ms_p95=ordered[min(len(ordered)-1,int(.95*len(ordered)))],
+                                decision_ms_total=sum(ordered),decision_ms=decision_ms,
+                                tsd=tsd,tst=tst,tetris=tetris,completed_mcts_rounds=rollout_rounds)
                         results.append(result)
                         group.append(result)
                         if verbose:

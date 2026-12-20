@@ -1,6 +1,6 @@
 """Matched greedy/beam/PUCT gameplay pilot, fixed simulator placement rate."""
 import argparse
-import json
+import statistics
 import time
 from pathlib import Path
 import torch
@@ -42,8 +42,19 @@ def main():
         if method=='mcts':options.update(simulations=a.simulations,time_limit_ms=a.time_limit_ms)
         started=time.perf_counter()
         games=evaluate_model(model,episodes=a.episodes,seed=a.seed,max_pieces=a.max_pieces,
-            profile=a.profile,opponent='balanced',verbose=True,planner=options,opponent_blind=True)
-        result['arms'][method]=dict(summary=summarize(games),games=games,seconds=time.perf_counter()-started)
+            profile=a.profile,opponent='balanced',verbose=True,planner=options,opponent_blind=True,measure_search=True)
+        pieces=sum(g['pieces'] for g in games)
+        timings=sorted(t for g in games for t in g['decision_ms'])
+        summary=dict(summarize(games),total_pieces=pieces,
+            generated_app=sum(g['generated'] for g in games)/max(1,pieces),
+            sent_app=sum(g['sent'] for g in games)/max(1,pieces),
+            tsd=sum(g['tsd'] for g in games),tst=sum(g['tst'] for g in games),
+            tetris=sum(g['tetris'] for g in games),
+            mean_decision_ms=statistics.mean(timings),
+            p95_decision_ms=timings[min(len(timings)-1,int(.95*len(timings)))],
+            expanded=sum(g.get('planning_expanded',0) for g in games),
+            completed_mcts_rounds=sum(g['completed_mcts_rounds'] for g in games))
+        result['arms'][method]=dict(summary=summary,games=games,seconds=time.perf_counter()-started)
         atomic_json(a.output,result)
         print('PILOT',method,result['arms'][method]['summary'],flush=True)
 
