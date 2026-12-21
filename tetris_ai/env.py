@@ -272,11 +272,12 @@ class AdvEnv(intEnv):
 
     def _get_board_props(self, board, action, last_move = "Default", future_props = None):
         """Encode the visible candidate board, scalar context and action for the CNN."""
+        native=getattr(self,'_native_candidate',None)
+        use_native=native is not None and native[0] is board
         lines, damage, board = self._clear_lines(board, last_move=last_move, action=action if action[0] != -1 else None)
         visible_board = board[self.hidden_rows:]
         board_2d = np.asarray(visible_board, dtype=np.uint8)
-        native=getattr(self,'_native_candidate',None)
-        if native is not None and native[0] is board:
+        if use_native:
             _,holes,total_bumpiness,sum_height=map(int,native[2])
             # Keep candidate buffers independent, as in the reference path.
             board_2d=board_2d.copy()

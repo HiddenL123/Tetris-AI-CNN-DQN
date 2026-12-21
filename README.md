@@ -370,3 +370,7 @@ See [MCTS and V7.2 acquisition](docs/mcts_acquisition.md) for the opt-in planner
 ### V1 release pipeline
 
 See [V1 MCTS-DQN and GUI](docs/mcts_v1_release.md). Use `python -m scripts.run_mcts_v1 --execute` after checkpoint selection and smoke tests. Existing greedy GUI remains the default; adaptive and fixed MCTS are opt-in Jstris solo settings.
+
+### Exact native search optimization
+
+Rebuild the native library after the ABI change: `python -m scripts.build_native_search`. See [C++ exact kernels and parity benchmark](docs/native_exact_search.md). The new candidate geometry and movement replay kernels are opt-in; the prior native enumerator remains the reference.
