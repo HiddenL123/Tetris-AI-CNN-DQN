@@ -2,6 +2,7 @@
 // Python owns rules, observations, attack accounting and RNG.
 // The C ABI uses caller-owned buffers; no C++ objects cross the boundary.
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -11,7 +12,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-EXPORT int tetris_search_abi() { return 2; }
+EXPORT int tetris_search_abi() { return 3; }
 
 struct Node {
     int x, y, rotation, last, depth, parent;
@@ -232,4 +233,145 @@ EXPORT int tetris_replay_landing(
     while(valid(x,y+1,r))++y;
     result[0]=x;result[1]=y;result[2]=r;result[3]=last;
     return 0;
+}
+
+
+// Column-mask flood fill: a 64-bit word represents all vertical origins
+// for one x, orientation and last-movement class. Cost layers count only
+// horizontal/rotation commands; down transitions close at zero cost.
+// Unlike historical FIFO BFS, the first visit minimizes that cost.
+// Parent witnesses are recorded only for newly discovered bits.
+EXPORT int tetris_enumerate_bitparallel(
+    const uint8_t* board, int height, int width, const int32_t* shapes,
+    const int32_t* kicks, const int32_t* kick_counts,
+    int start_x, int start_y, int start_rotation, int rotate_enabled, int max_depth,
+    int32_t* output, int output_capacity, uint8_t* paths, int path_capacity) noexcept {
+    constexpr int X=13, Y=64, GROUPS=12;
+    using Mask=uint64_t;
+    using Grid=std::array<std::array<Mask,X>,GROUPS>;
+    if (!board || !shapes || !kicks || !kick_counts || !output || !paths ||
+        width!=10 || height<4 || height>60 || start_rotation<0 || start_rotation>3 ||
+        start_x< -3 || start_x>=10 || start_y< -3 || start_y>=height ||
+        max_depth<0 || max_depth>64 || output_capacity<1 || path_capacity<1) return -1;
+    for(int i=0;i<32;++i)if(shapes[i]<0||shapes[i]>3)return -1;
+    for(int i=0;i<8;++i)if(kick_counts[i]<1||kick_counts[i]>5)return -1;
+    for(int i=0;i<80;++i)if(kicks[i]<-4||kicks[i]>4)return -1;
+    try {
+        std::array<Mask,10> empty{};
+        for(int x=0;x<10;++x)for(int y=0;y<height;++y)
+            if(!board[y*10+x])empty[x]|=Mask(1)<<(y+3);
+        std::array<std::array<Mask,X>,4> valid{};
+        for(int r=0;r<4;++r)for(int x=0;x<X;++x){
+            Mask m=~Mask(0);
+            for(int k=0;k<4;++k){
+                int bx=x-3+shapes[r*8+k*2],dy=shapes[r*8+k*2+1];
+                if(bx<0||bx>=10){m=0;break;}
+                m&=empty[bx]>>dy;
+            }
+            valid[r][x]=m;
+        }
+        auto shift=[](Mask bits,int d)->Mask{return d>=0?bits<<d:bits>>(-d);};
+        auto id=[](int g,int x,int y){return (g*X+x)*Y+y;};
+        auto each_bit=[](Mask bits,auto&& f){
+            while(bits){
+#if defined(__GNUC__) || defined(__clang__)
+                int y=__builtin_ctzll(bits);
+#else
+                int y=0; Mask m=bits; while(!(m&1)){++y;m>>=1;}
+#endif
+                bits&=bits-1; f(y);
+            }
+        };
+        const int sx=start_x+3,sy=start_y+3,sg=start_rotation*3;
+        if(!(valid[start_rotation][sx]&(Mask(1)<<sy)))return -1;
+        Grid seen{},layer{};
+        std::vector<int> parent(GROUPS*X*Y,-2);
+        std::vector<uint8_t> command(GROUPS*X*Y,0);
+        layer[sg][sx]=seen[sg][sx]=Mask(1)<<sy;
+        parent[id(sg,sx,sy)]=-1;
+
+        // Expand an entire column mask, retaining the original source of
+        // every new bit for exact legal movement reconstruction.
+        auto add=[&](Grid& dest,int g,int x,Mask bits,int from_g,int from_x,int dy,uint8_t key){
+            Mask fresh=bits&~seen[g][x];
+            if(!fresh)return false;
+            seen[g][x]|=fresh;dest[g][x]|=fresh;
+            each_bit(fresh,[&](int y){
+                int i=id(g,x,y);
+                parent[i]=id(from_g,from_x,y-dy);
+                command[i]=key;
+            });
+            return true;
+        };
+
+        for(int cost=0;cost<=max_depth;++cost){
+            bool any=false;
+            for(auto& group:layer)for(Mask m:group)any|=(m!=0);
+            if(!any)break;
+            // Close all zero-cost soft drops before taking paid edges.
+            Grid wave=layer;
+            for(;;){
+                Grid down{};bool changed=false;
+                for(int g=0;g<GROUPS;++g)for(int x=0;x<X;++x){
+                    if(!wave[g][x])continue;
+                    int dg=g%3==0?g+1:g;
+                    changed|=add(down,dg,x,(wave[g][x]<<1)&valid[g/3][x],g,x,1,'s');
+                }
+                if(!changed)break;
+                for(int g=0;g<GROUPS;++g)for(int x=0;x<X;++x)layer[g][x]|=down[g][x];
+                wave=down;
+            }
+            if(cost==max_depth)break;
+            Grid next{};
+            for(int g=0;g<GROUPS;++g)for(int x=0;x<X;++x){
+                Mask bits=layer[g][x];if(!bits)continue;
+                int r=g/3,mg=r*3+1;
+                if(x>0)add(next,mg,x-1,bits&valid[r][x-1],g,x,0,'a');
+                if(x+1<X)add(next,mg,x+1,bits&valid[r][x+1],g,x,0,'d');
+                if(!rotate_enabled)continue;
+                for(int dir=0;dir<2;++dir){
+                    int nr=(r+(dir?3:1))%4,kg=r*2+dir;
+                    Mask remaining=bits;
+                    for(int k=0;k<kick_counts[kg]&&remaining;++k){
+                        int nx=x+kicks[kg*10+k*2],dy=-kicks[kg*10+k*2+1];
+                        if(nx<0||nx>=X)continue;
+                        Mask hit=shift(remaining,dy)&valid[nr][nx];
+                        // Consume every source whose first kick succeeds,
+                        // even when the destination was already visited.
+                        remaining&=~shift(hit,-dy);
+                        add(next,nr*3+2,nx,hit,g,x,dy,dir?'q':'e');
+                    }
+                }
+            }
+            layer=next;
+        }
+        int count=0,used=0;
+        auto emit=[&](int x,int y,int r,int last,const std::vector<uint8_t>& seq){
+            if(count>=output_capacity||seq.size()>static_cast<size_t>(path_capacity-used))return false;
+            int32_t* out=output+count*6;
+            out[0]=x-3;out[1]=y-3;out[2]=r;out[3]=last;out[4]=used;out[5]=static_cast<int>(seq.size());
+            std::copy(seq.begin(),seq.end(),paths+used);
+            used+=static_cast<int>(seq.size());++count;return true;
+        };
+        // Retain the reference generator's mandatory initial hard drop.
+        int landing=sy;
+        while(landing+1<Y&&(valid[start_rotation][sx]&(Mask(1)<<(landing+1))))++landing;
+        std::vector<uint8_t> seq{' '};
+        if(!emit(sx,landing,start_rotation,1,seq))return -2;
+        bool failed=false;
+        for(int g=0;g<GROUPS;++g)for(int x=0;x<X;++x){
+            Mask grounded=seen[g][x]&~(valid[g/3][x]>>1);
+            each_bit(grounded,[&](int y){
+                if(failed||(g==sg+1&&x==sx&&y==landing))return;
+                seq.clear();
+                int p=id(g,x,y);
+                while(parent[p]>=0){seq.push_back(command[p]);p=parent[p];}
+                std::reverse(seq.begin(),seq.end());
+                while(!seq.empty()&&seq.back()=='s')seq.pop_back();
+                seq.push_back(' ');
+                if(!emit(x,y,g/3,g%3,seq))failed=true;
+            });
+        }
+        return failed?-2:count;
+    }catch(...){return -3;}
 }

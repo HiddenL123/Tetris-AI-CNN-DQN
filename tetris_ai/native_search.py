@@ -16,6 +16,7 @@ _library = None
 _loaded = False
 _load_error = None
 _exact_kernels = os.environ.get('TETRIS_EXACT_NATIVE', '0') == '1'
+_movegen = os.environ.get('TETRIS_MOVEGEN', 'bfs')
 
 
 def library_path():
@@ -32,7 +33,7 @@ def _load():
             lib = ctypes.CDLL(str(library_path()))
             lib.tetris_search_abi.argtypes = []
             lib.tetris_search_abi.restype = ctypes.c_int
-            if lib.tetris_search_abi() != 2:
+            if lib.tetris_search_abi() != 3:
                 raise OSError('Native search ABI mismatch; rebuild the module')
             byte_array = np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')
             int_array = np.ctypeslib.ndpointer(dtype=np.int32, flags='C_CONTIGUOUS')
@@ -41,6 +42,8 @@ def _load():
                                            int_array, *([integer] * 5), int_array, integer,
                                            byte_array, integer]
             lib.tetris_enumerate.restype = integer
+            lib.tetris_enumerate_bitparallel.argtypes = lib.tetris_enumerate.argtypes
+            lib.tetris_enumerate_bitparallel.restype = integer
             lib.tetris_candidate_geometry.argtypes = [byte_array, integer, integer, int_array,
                                                        int_array, integer, byte_array, byte_array, int_array]
             lib.tetris_candidate_geometry.restype = integer
@@ -74,9 +77,26 @@ def backend():
     return 'python'
 
 
+def set_movegen(mode):
+    global _movegen
+    if mode not in ('bfs','bitparallel'):
+        raise ValueError('Movegen must be bfs or bitparallel')
+    if mode == 'bitparallel' and backend() != 'native':
+        raise RuntimeError('Bit-parallel movegen requires native backend')
+    _movegen = mode
+
+
+def movegen():
+    if _movegen not in ('bfs','bitparallel'):
+        raise ValueError('Invalid TETRIS_MOVEGEN: ' + _movegen)
+    return _movegen
+
+
 def enumerate_placements(env):
     """Return ordered (position, rotation, last-move, sequence), or None for Python."""
     if backend() == 'python':
+        if movegen() == 'bitparallel':
+            raise RuntimeError('Bit-parallel movegen requires native backend')
         return None
     # Restrict the native ABI to its verified tetromino/board bounds.
     if not 0 <= env.MAX_DEPTH <= 64 or not env.is_valid_position(
@@ -102,7 +122,9 @@ def enumerate_placements(env):
     capacity = (height + 8) * (width + 8) * 4 * 3
     metadata = np.empty((capacity, 6), dtype=np.int32)
     paths = np.empty(capacity * (height + 16 + env.MAX_DEPTH * 5), dtype=np.uint8)
-    count = _library.tetris_enumerate(
+    use_bits = movegen() == 'bitparallel' and width == 10 and height <= 60
+    enumerate_fn = _library.tetris_enumerate_bitparallel if use_bits else _library.tetris_enumerate
+    count = enumerate_fn(
         board, height, width, shapes, kicks, counts, *map(int, env.current_pos),
         env.current_rotation // 90, int(env.current_piece != 6), env.MAX_DEPTH,
         metadata, capacity, paths, len(paths))
