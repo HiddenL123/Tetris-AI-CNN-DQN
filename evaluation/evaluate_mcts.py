@@ -27,6 +27,7 @@ def main():
     p.add_argument('--simulations',type=int,default=4)
     p.add_argument('--width',type=int,default=2)
     p.add_argument('--time-limit-ms',type=float)
+    p.add_argument('--batch-size',type=int,default=0,help='MCTS/beam neural batch, 0 serial baseline')
     p.add_argument('--methods',nargs='+',choices=['greedy','beam','mcts'],default=['greedy','beam','mcts'])
     a=p.parse_args()
     if a.output.exists():p.error('Output exists')
@@ -38,8 +39,8 @@ def main():
     common=dict(depth=a.depth,root_width=a.root_width,scenarios=a.scenarios)
     for method in a.methods:
         options=None if method=='greedy' else dict(common,method=method)
-        if method=='beam':options.update(width=a.width)
-        if method=='mcts':options.update(simulations=a.simulations,time_limit_ms=a.time_limit_ms)
+        if method=='beam':options.update(width=a.width,batch_size=a.batch_size)
+        if method=='mcts':options.update(simulations=a.simulations,time_limit_ms=a.time_limit_ms,batch_size=a.batch_size)
         started=time.perf_counter()
         games=evaluate_model(model,episodes=a.episodes,seed=a.seed,max_pieces=a.max_pieces,
             profile=a.profile,opponent='balanced',verbose=True,planner=options,opponent_blind=True,measure_search=True)

@@ -103,6 +103,8 @@ def validate(agent, args, run, log, training_state):
 
 def train(args):
     spec = getattr(args, 'elite_spec', None)
+    mcts=getattr(args,'mcts_policy',None)
+    if mcts and (spec or args.branch_opponents or args.self_play_every or args.self_play_probability or args.teacher_probability):raise ValueError('MCTS V1 requires independent frozen/heuristic opponents and no heuristic teacher')
     if spec:
         from tetris_ai.elite import Opponents, bonus, check_lr, guard_optimizer
         from tetris_ai.rating import digest
@@ -174,6 +176,7 @@ def train(args):
     if args.resume:
         # Full checkpoints contain Python objects; only resume trusted local files.
         checkpoint = torch.load(args.resume, map_location="cpu", weights_only=False)
+        if checkpoint['config'].get('mcts_policy')!=mcts:raise ValueError('Resume must preserve MCTS policy settings')
         if checkpoint['config'].get('elite_spec') != spec:
             raise ValueError('Full resume must use the same experiment and opponent roster')
         if spec:
@@ -218,6 +221,7 @@ def train(args):
     torch.set_num_threads(args.threads)
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     run = Path(args.output or ("logs/cnn-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")))
+    if mcts and not args.resume and run.exists() and any(run.iterdir()):raise FileExistsError(run)
     run.mkdir(parents=True, exist_ok=True)
     latest = Path(spec['state_file']) if spec else run/'checkpoint_latest.pt'
     agent = DDQNAgent(device=device, mem_size=args.memory, replay_start_size=args.warmup,
@@ -312,6 +316,23 @@ def train(args):
         frozen = FrozenOpponents(training_state['frozen_opponents'], device)
         opponent = frozen.active_model
         env.set_opponent_model(opponent)
+    if mcts:
+        from tetris_ai.bag_search import PublicBagTracker,blind_states
+        from tetris_ai.mcts_search import choose as mcts_choose
+        from tetris_ai.adaptive_search import settings as adaptive_settings
+        if args.resume:
+            if 'mcts_tracker' not in training_state or frozen is None:raise ValueError('Missing MCTS continuation state')
+            if any(g['lr']!=1e-6 for g in agent.model.optimizer.param_groups):raise ValueError('MCTS V1 rate must be 1e-6')
+        else:
+            from evaluation.training_panel import training_panel
+            panel=training_panel()
+            frozen=FrozenOpponents.from_config(dict(probability=mcts['opponent_probability'],
+                models=[p['path'] for p in panel],names=[p['name'] for p in panel],seed=args.seed+33),device)
+            training_state['frozen_opponents']=frozen.state
+            opponent=frozen.choose(env);candidates=env.get_next_states()
+            training_state['mcts_tracker']=PublicBagTracker(env.player.current_piece,env.player.queue)
+        search_rng=training_state.setdefault('mcts_rng',random.Random(args.seed+29))
+        search_stats=training_state.setdefault('mcts_stats',dict(calls=0,changes=0,expanded=0,rounds=0,seconds=0.,depths={}))
     if frozen is not None:
         args.frozen_opponents = frozen.summary()
         print(f'Frozen opponent configuration: {args.frozen_opponents}', flush=True)
@@ -389,10 +410,26 @@ def train(args):
                 training_state["episode_teacher_moves"]+=1
             elif random.random() < agent.epsilon:
                 index = random.randrange(len(entries))
+            elif mcts and search_rng.random()<mcts['fraction']:
+                options=adaptive_settings(env.player,max_depth=mcts['depth'],root_width=mcts['roots'],
+                    scenarios=mcts['scenarios'],simulations=mcts['simulations'])
+                # Deterministic compute budgets during learning, not wall-clock cutoffs.
+                # Periodic full-depth probes also cover non-opening positions.
+                if search_stats['calls']%10==0:options['depth']=mcts['depth']
+                index,info=mcts_choose(env.player,entries,agent.model,training_state['mcts_tracker'],device,
+                    seed=search_rng.randrange(2**31),batch_size=mcts['batch_size'],**options)
+                search_stats['calls']+=1;search_stats['changes']+=int(index!=info['baseline'])
+                search_stats['expanded']+=info['expanded'];search_stats['rounds']+=info['completed_rounds']
+                search_stats['seconds']+=info['elapsed_ms']/1000.
+                depth=str(info['depth']);search_stats['depths'][depth]=search_stats['depths'].get(depth,0)+1
             else:
-                values = agent.model.batch_predict([v[0] for _, v in entries], device)
+                states=[v[0] for _,v in entries]
+                values = agent.model.batch_predict(blind_states(states) if mcts else states, device)
                 index = int(np.argmax(values))
             action, (state, sequence) = entries[index]
+            if mcts:
+                draws=1+int(action[2] and env.player.held_piece==-1)
+                state=blind_states([state])[0]
             if elite:
                 before, sent_before = env.player.generated, env.player.sent
             reward, done = env.step(action, sequence, opponent_model=opponent)
@@ -401,7 +438,11 @@ def train(args):
                 reward += extra
                 env.last_reward_parts.update(attack_bonus=extra,total=reward)
             following = {} if done else env.get_next_states()
-            agent.add_to_memory(state, [v[0] for v in following.values()], reward, done)
+            next_states=[v[0] for v in following.values()]
+            if mcts:
+                if not done:training_state['mcts_tracker'].advance(env.player.queue,draws)
+                next_states=blind_states(next_states)
+            agent.add_to_memory(state,next_states,reward,done)
             if elite:
                 elite.record(env,before,sent_before,extra)
             training_state["rewards"].add(**env.last_reward_parts,
@@ -440,6 +481,7 @@ def train(args):
                     if stage is not None:
                         print(f'Curriculum: {stage}', flush=True)
                 env.reset()
+                if mcts:training_state['mcts_tracker']=PublicBagTracker(env.player.current_piece,env.player.queue)
                 training_state["teacher_episode"]=random.random()<args.teacher_probability
                 training_state["episode_teacher_moves"]=0
                 opponent = None
@@ -467,6 +509,9 @@ def train(args):
                 training_state['rewards'].drain()
                 print(f"step={agent.step} epsilon={agent.epsilon:.3f} replay={len(agent.memory)} "
                       f"steps/s={(agent.step-interval_step)/max(elapsed,1e-9):.2f}", flush=True)
+                if mcts:
+                    (run/'mcts_training.json').write_text(json.dumps(dict(step=agent.step,**search_stats),indent=2))
+                    log.log(agent.step,{'mcts':{k:v for k,v in search_stats.items() if k!='depths'}})
                 if frozen is not None:
                     (run/'opponent_usage.json').write_text(json.dumps(frozen.summary(), indent=2))
                 retention = agent.memory.retention_summary()
@@ -492,6 +537,7 @@ def train(args):
         if not elite or agent.step % args.save_every:
             save_checkpoint(latest, agent, env, candidates, vars(args), pool, opponent, training_state)
         save_weights(run / "model_final.pth", agent.model)
+        if mcts:(run/'mcts_training.json').write_text(json.dumps(dict(step=agent.step,**search_stats),indent=2))
     finally:
         log.close()
     print(f"Saved CNN and resumable training state to {run}")

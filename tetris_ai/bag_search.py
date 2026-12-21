@@ -68,11 +68,11 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,width=2,root_width=3
     """Optional inference variants. Reuse is scoped to a single decision and frozen policy."""
     if method=='mcts':
         from .mcts_search import choose as mcts_choose
-        if attack_scale!=1. or leaf_scale!=1. or greedy_mix or hole_cost or batch_size or reuse:
+        if attack_scale!=1. or leaf_scale!=1. or greedy_mix or hole_cost or reuse:
             raise ValueError('Beam-specific options not supported by MCTS')
         return mcts_choose(board,entries,model,tracker,device,depth,root_width,scenarios,seed,
                            simulations=simulations,exploration=exploration,temperature=temperature,
-                           widen_k=widen_k,widen_alpha=widen_alpha,time_limit_ms=time_limit_ms,root_backup=root_backup)
+                           widen_k=widen_k,widen_alpha=widen_alpha,time_limit_ms=time_limit_ms,root_backup=root_backup,batch_size=batch_size)
     if method!='beam':raise ValueError('Unknown planner')
     if time_limit_ms is not None:raise ValueError('Time budget is supported by MCTS only')
     if getattr(model,'algorithm',None)=='ppo':

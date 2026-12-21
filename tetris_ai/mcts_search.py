@@ -9,6 +9,7 @@ import math
 import random
 import time
 from dataclasses import dataclass, field
+from collections import OrderedDict
 
 import numpy as np
 
@@ -53,35 +54,76 @@ class Deadline(Exception):
 
 
 class Search:
-    def __init__(self,model,device,temperature,exploration,k,alpha,deadline):
+    def __init__(self,model,device,temperature,exploration,k,alpha,deadline,batch_size=0,cache=None,guard=None,allow_soft_drop=True):
         self.model=model;self.device=device;self.temperature=temperature
         self.exploration=exploration;self.k=k;self.alpha=alpha;self.deadline=deadline
         self.expanded=0;self.predictions=0
+        self.batch_size=batch_size;self.cache=cache;self.guard=guard;self.allow_soft_drop=allow_soft_drop
+        self.timings=dict(candidate_ms=0.,inference_ms=0.,simulation_ms=0.,cache_hits=0,evaluated_candidates=0)
 
     def check(self):
+        if self.guard is not None:self.guard()
         if self.deadline is not None and time.perf_counter()>=self.deadline:raise Deadline
 
     def predict(self,entries):
         self.check()
-        q=np.asarray(self.model.batch_predict(blind_states([v[0] for _,v in entries]),self.device),dtype=float).reshape(-1)
+        states=blind_states([v[0] for _,v in entries])
+        started=time.perf_counter()
+        q=np.asarray(self.model.batch_predict(states,self.device),dtype=float).reshape(-1)
+        self.timings['inference_ms']+=(time.perf_counter()-started)*1000.
+        self.timings['evaluated_candidates']+=len(states)
         self.predictions+=1
         if len(q)!=len(entries) or not np.isfinite(q).all():raise FloatingPointError('Invalid MCTS Q-values')
         return q
 
     def prepare(self,node):
-        if node.entries is not None:return
-        self.check()
-        node.entries=list(node.board.get_next_states().items())
-        if not node.entries:return
-        node.q=self.predict(node.entries)
-        node.prior=priors(node.q,self.temperature)
-        node.order=np.argsort(-node.q,kind='stable').tolist()
+        self.prepare_many([node])
+
+    def prepare_many(self,nodes):
+        """Evaluate independent frontier nodes together; preserve each ordering."""
+        pending=[]; seen=set()
+        for node in nodes:
+            if node.entries is not None or id(node) in seen:continue
+            seen.add(id(node));self.check()
+            started=time.perf_counter()
+            node.entries=list(node.board.get_next_states(allow_soft_drop=self.allow_soft_drop).items())
+            self.timings['candidate_ms']+=(time.perf_counter()-started)*1000.
+            if not node.entries:continue
+            key=None
+            if self.cache is not None:
+                # Complete ordered masked candidate input, not just the board.
+                key=tuple(np.asarray(part,dtype=np.float32).tobytes() for part in zip(*blind_states([v[0] for _,v in node.entries])))
+                cached=self.cache.get(key)
+                if cached is not None:
+                    self.timings['cache_hits']+=1
+                    self.assign(node,cached)
+                    continue
+            pending.append((node,key))
+        if not pending:return
+        if self.batch_size:
+            flat=[e for node,_ in pending for e in node.entries]
+            values=np.concatenate([self.predict(flat[i:i+self.batch_size]) for i in range(0,len(flat),self.batch_size)])
+            offset=0
+            for node,key in pending:
+                q=values[offset:offset+len(node.entries)];offset+=len(q)
+                self.assign(node,q)
+                if self.cache is not None:self.cache.put(key,q)
+        else:
+            for node,key in pending:
+                q=self.predict(node.entries);self.assign(node,q)
+                if self.cache is not None:self.cache.put(key,q)
+
+    def assign(self,node,q):
+        node.q=q
+        node.prior=priors(q,self.temperature)
+        node.order=np.argsort(-q,kind='stable').tolist()
         node.potential=float(node.entries[0][1][0][1][-1]) if self.model.observation_version>=4 else 0.
 
     def child(self,node,i,entry=None):
         if i in node.children:return node.children[i]
         self.check()
         action,(_,sequence)=entry if entry is not None else node.entries[i]
+        started=time.perf_counter()
         board=copy.deepcopy(node.board)
         rng=random.Random();rng.setstate(node.rng_state)
         try:
@@ -89,12 +131,14 @@ class Search:
         except RuntimeError:
             # A hidden-row discrepancy can invalidate a live action in the
             # public simulation. Treat it as a failed sampled continuation.
+            self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
             edge=Edge(None,-10.);node.children[i]=edge;self.expanded+=1
             return edge
         board.clock+=1/board.placement_rate
         board.resolve_garbage(rng)
         if board.observation_version==5:board.next_lock_clock=board.clock+1/board.placement_rate
         reward=min(1.,.05*board.last_sent+.025*board.last_cancelled)-10*board.game_over
+        self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
         edge=Edge(Node(board,rng.getstate()),float(reward))
         node.children[i]=edge;self.expanded+=1
         return edge
@@ -111,13 +155,13 @@ class Search:
             return q+self.exploration*float(node.prior[i])*math.sqrt(node.visits)/(1+n)
         return max(allowed,key=score)
 
-    def rollout(self,root,first,entry,depth):
+    def rollout_steps(self,root,first,entry,depth):
         """Complete one fixed-depth simulation and back up discounted returns."""
         node=root;path=[];generated=0;named=False;placed=0
         for turn in range(depth):
             self.check()
             if turn:
-                self.prepare(node)
+                yield node
                 if not node.entries:break
                 i=self.select(node);e=self.child(node,i)
             else:e=self.child(node,first,entry)
@@ -129,7 +173,7 @@ class Search:
         if node is None or node.board.game_over:
             value=0.
         else:
-            self.prepare(node)
+            yield node
             value=float(node.q.max())+node.potential if node.entries else -10.
         # No Q summation: only actual discounted rewards plus one leaf value.
         for parent,edge in reversed(path):
@@ -138,10 +182,45 @@ class Search:
         return dict(value=float(value),placements=placed,generated=int(generated),tsd=bool(named),
                     survived=bool(node is not None and not node.board.game_over and placed==depth and node.entries))
 
+    def round(self,trees,roots,scenarios,entries,depth):
+        jobs={(i,s):self.rollout_steps(trees[i,s],i,entries[i],depth) for i in roots for s in range(scenarios)}
+        results={}
+        if not self.batch_size:
+            for key,job in jobs.items():
+                while True:
+                    try:self.prepare(next(job))
+                    except StopIteration as stop:
+                        results[key]=stop.value;break
+            return results
+        while jobs:
+            waiting=[]
+            for key,job in list(jobs.items()):
+                self.check()
+                try:waiting.append(next(job))
+                except StopIteration as stop:
+                    results[key]=stop.value;del jobs[key]
+            self.prepare_many(waiting)
+        return results
+
+
+class EvaluationCache:
+    """Bounded exact-input Q cache. Use only with unchanged weights."""
+    def __init__(self,capacity=128):
+        if capacity<1:raise ValueError('Positive cache capacity required')
+        self.capacity=capacity;self.data=OrderedDict()
+    def get(self,key):
+        if key in self.data:
+            self.data.move_to_end(key)
+            return self.data[key]
+    def put(self,key,value):
+        self.data[key]=np.array(value,copy=True);self.data.move_to_end(key)
+        while len(self.data)>self.capacity:self.data.popitem(last=False)
+    def clear(self):self.data.clear()
+
 
 def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenarios=2,
            seed=0,*,simulations=4,exploration=.8,temperature=.15,widen_k=2.,widen_alpha=.5,
-           time_limit_ms=None,root_backup='max'):
+           time_limit_ms=None,root_backup='max',batch_size=0,cache=None,guard=None,allow_soft_drop=True):
     """PUCT inside each root/scenario tree; complete equal-budget rounds.
 
     Max of sampled returns per scenario matches beam's optimistic objective;
@@ -151,12 +230,13 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     if getattr(model,'algorithm',None)=='ppo':raise ValueError('MCTS needs Q-values')
     if not 1<=depth<=14 or min(root_width,scenarios,simulations)<1:raise ValueError('Invalid search counts')
     if not all(math.isfinite(x) for x in (exploration,temperature,widen_k,widen_alpha)) or exploration<0 or temperature<=0 or widen_k<=0 or not 0<widen_alpha<=1:raise ValueError('Invalid PUCT settings')
+    if batch_size<0:raise ValueError('Invalid batch size')
     if root_backup not in ('max','mean'):raise ValueError('Invalid root backup')
     if time_limit_ms is not None and (not math.isfinite(time_limit_ms) or time_limit_ms<=0):raise ValueError('Invalid time budget')
     if not entries or tracker.queue!=list(board.queue):raise ValueError('No legal entries or stale public tracker')
     started=time.perf_counter()
     # Always obtain a legal greedy fallback, even when the budget is tiny.
-    search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None)
+    search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None,batch_size,cache,guard,allow_soft_drop)
     q=search.predict(entries);baseline=int(q.argmax())
     roots=np.argsort(-q,kind='stable')[:root_width].tolist()
     deadline=None if time_limit_ms is None else started+time_limit_ms/1000.
@@ -171,10 +251,7 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
                 trees[i,s]=Node(sim,state)
                 results[i,s]=[]
         for _ in range(simulations):
-            round_results={}
-            for i in roots:
-                for s in range(scenarios):
-                    round_results[i,s]=search.rollout(trees[i,s],i,entries[i],depth)
+            round_results=search.round(trees,roots,scenarios,entries,depth)
             # Discard an incomplete round for root comparisons.
             for key,r in round_results.items():results[key].append(r)
             complete+=1
@@ -193,6 +270,6 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
         scores=scores,root_details=details,expanded=search.expanded,predictions=search.predictions,
         depth=depth,scenarios=scenarios,completed_rounds=complete,requested_rounds=simulations,
         completed_rollouts=complete*len(roots)*scenarios,selected_q=float(q[selected]),
-        root_backup=root_backup,elapsed_ms=(time.perf_counter()-started)*1000.,
+        root_backup=root_backup,**search.timings,elapsed_ms=(time.perf_counter()-started)*1000.,
         opponent_assumption='no_new_actions',observation_adapter='mask_opponent_summaries',
         root_pending_lines=sum(p.lines for p in board.pending),root_clock=board.clock)

@@ -26,12 +26,14 @@ class FrozenOpponents:
         if not 0 <= probability <= 1 or (probability > 0 and not paths):
             raise ValueError('Frozen opponents require a probability in [0,1] and models when positive')
         entries = []
-        for filename in paths:
+        names=config.get('names')
+        if names is not None and len(names)!=len(paths):raise ValueError('Opponent names must match paths')
+        for i,filename in enumerate(paths):
             path = Path(filename).resolve()
             entry = torch.load(path, map_location='cpu', weights_only=True)
             if entry.get('format_version') not in (4, 5):
                 raise ValueError('Frozen training opponents must use observation version 4 or 5')
-            entry.update(name=path.stem, source=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            entry.update(name=names[i] if names is not None else path.stem, source=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
             entries.append(entry)
         if len({e['name'] for e in entries}) != len(entries):
             raise ValueError('Frozen opponent filenames must have distinct stems')

@@ -70,6 +70,7 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                         opening_q = None
                         planning_calls = planning_changes = planning_expanded = 0
                         decision_ms=[]; tsd=tst=tetris=0; rollout_rounds=0
+                        search_profile={k:0. for k in ('candidate_ms','inference_ms','simulation_ms','cache_hits','evaluated_candidates','predictions')}
                         if planner is not None:
                             from .bag_search import PublicBagTracker, choose
                             tracker=PublicBagTracker(env.player.current_piece,env.player.queue)
@@ -92,6 +93,8 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                                 planning_changes+=int(index!=info['baseline'])
                                 planning_expanded+=info['expanded']
                                 rollout_rounds+=info.get('completed_rounds',0)
+                                if measure_search:
+                                    for k in search_profile:search_profile[k]+=info.get(k,0)
                             if measure_search:decision_ms.append((time.perf_counter()-decision_start)*1000.)
                             action, (state, sequence) = entries[index]
                             draws=1+int(action[2] and env.player.held_piece==-1)
@@ -124,7 +127,7 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                             result.update(decision_ms_mean=statistics.mean(ordered),
                                 decision_ms_p95=ordered[min(len(ordered)-1,int(.95*len(ordered)))],
                                 decision_ms_total=sum(ordered),decision_ms=decision_ms,
-                                tsd=tsd,tst=tst,tetris=tetris,completed_mcts_rounds=rollout_rounds)
+                                tsd=tsd,tst=tst,tetris=tetris,completed_mcts_rounds=rollout_rounds,search_profile=search_profile)
                         results.append(result)
                         group.append(result)
                         if verbose:
