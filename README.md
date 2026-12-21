@@ -366,3 +366,7 @@ python -m tensorboard.main --logdir logs/dqn-onehot-pbt-20261205 --port 6007
 ### Seven-bag MCTS
 
 See [MCTS and V7.2 acquisition](docs/mcts_acquisition.md) for the opt-in planner, matched pilot (`python -m evaluation.evaluate_mcts`), and search-assisted curriculum (`python -m scripts.run_curriculum_v72 --execute`). Beam remains the default.
+
+### V1 release pipeline
+
+See [V1 MCTS-DQN and GUI](docs/mcts_v1_release.md). Use `python -m scripts.run_mcts_v1 --execute` after checkpoint selection and smoke tests. Existing greedy GUI remains the default; adaptive and fixed MCTS are opt-in Jstris solo settings.

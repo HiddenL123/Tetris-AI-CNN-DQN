@@ -53,7 +53,7 @@ class Panel:
         body = ttk.Frame(root, padding=20)
         body.grid(sticky='nsew')
         body.columnconfigure(1, weight=1)
-        body.rowconfigure(10, weight=1)
+        body.rowconfigure(11, weight=1)
         ttk.Label(body, text='Solo practice', font=('Segoe UI', 18, 'bold')).grid(row=0, column=0, columnspan=2, sticky='w')
         self.status = tk.StringVar(value='Disarmed')
         ttk.Label(body, textvariable=self.status, foreground='#12665d', font=('Segoe UI', 11, 'bold')).grid(row=0, column=2, sticky='e')
@@ -107,12 +107,25 @@ class Panel:
         garbage = ttk.Checkbutton(actions,text='Practice garbage',variable=self.practice_garbage)
         garbage.pack(side='left',padx=(0,8))
         self.controls.append(garbage)
-        ttk.Label(body, text='Session log', font=('Segoe UI', 10, 'bold')).grid(row=9, column=0, sticky='w', pady=(16, 4))
+        search=ttk.LabelFrame(body,text='Engine search',padding=6)
+        search.grid(row=9,column=0,columnspan=3,sticky='ew',pady=6)
+        self.search_mode=tk.StringVar(value=getattr(defaults,'search_mode','greedy'))
+        mode=ttk.Combobox(search,textvariable=self.search_mode,values=('greedy','adaptive','mcts'),width=12,state='readonly')
+        mode.grid(row=0,column=0,sticky='w');self.search_combo=mode
+        self.controls.append(mode)
+        for i,(key,label,default) in enumerate([('search_depth','Depth',7),('search_budget_ms','Budget ms',250),
+                ('search_roots','Roots',4),('search_scenarios','Scenarios',2),('search_simulations','Rollouts',4)],1):
+            ttk.Label(search,text=label).grid(row=0,column=i,sticky='w',padx=3)
+            self.fields[key]=tk.StringVar(value=str(getattr(defaults,key,default)))
+            entry=ttk.Entry(search,textvariable=self.fields[key],width=7)
+            entry.grid(row=1,column=i,sticky='w',padx=3);self.controls.append(entry)
+        ttk.Label(search,text='Adaptive: reduces depth/breadth to fit time. Greedy fallback if no round finishes.').grid(row=2,column=0,columnspan=6,sticky='w')
+        ttk.Label(body, text='Session log', font=('Segoe UI', 10, 'bold')).grid(row=10, column=0, sticky='w', pady=(8, 4))
         self.log = tk.Text(body, width=62, height=10, wrap='word', state='disabled',
                            bg='#142135', fg='#dce8f5', relief='flat', padx=10, pady=8)
-        self.log.grid(row=10, column=0, columnspan=3, sticky='nsew')
+        self.log.grid(row=11, column=0, columnspan=3, sticky='nsew')
         side = ttk.Frame(body, padding=(22, 0, 0, 0))
-        side.grid(row=0, column=3, rowspan=11, sticky='n')
+        side.grid(row=0, column=3, rowspan=12, sticky='n')
         ttk.Label(side, text='Detected board', font=('Segoe UI', 11, 'bold')).pack(anchor='w', pady=(4, 10))
         self.canvas = tk.Canvas(side, width=180, height=360, bg='#101a2b', highlightthickness=0)
         self.canvas.pack()
@@ -264,6 +277,7 @@ class Panel:
         self.client.configure(state='disabled' if busy else 'readonly')
         for widget in self.controls:
             widget.configure(state='disabled' if busy else 'normal')
+        self.search_combo.configure(state='disabled' if busy else 'readonly')
         self.cancel.configure(state='normal' if busy and self.mode != 'load' else 'disabled')
         self.refresh_model_controls()
 
@@ -292,6 +306,14 @@ class Panel:
                 args.require_prepared_model = True
                 for key, kind in [('pps', float), ('reaction_ms', float), ('max_pieces', int)]:
                     setattr(args, key, kind(self.fields[key].get()))
+                args.search_mode=self.search_mode.get()
+                for key in ('search_depth','search_budget_ms','search_roots','search_scenarios','search_simulations'):
+                    setattr(args,key,(float if key=='search_budget_ms' else int)(self.fields[key].get()))
+                if args.search_mode!='greedy':
+                    import math
+                    if self.key!='jstris':raise ValueError('Search is currently Jstris solo only')
+                    if not 1<=args.search_depth<=7 or not math.isfinite(args.search_budget_ms) or args.search_budget_ms<=0 or min(args.search_roots,args.search_scenarios,args.search_simulations)<1:
+                        raise ValueError('Depth 1–7 and positive search budget/counts required.')
             except ValueError as error:
                 messagebox.showerror('Check settings', str(error))
                 return
@@ -327,6 +349,7 @@ class Panel:
                         'model': args.model.name, 'pps': args.pps,
                         'reaction_ms': args.reaction_ms, 'max_pieces': args.max_pieces,
                         'practice_garbage': args.practice_garbage,
+                        'search_mode':args.search_mode,'search_depth':args.search_depth,'search_budget_ms':args.search_budget_ms,
                         'allow_soft_drop': getattr(args,'allow_soft_drop',False),
                         'model_preparation_seconds': args.prepared_model.timings,
                     }, record_video=not getattr(args,'debug_events_only',False),capture_backend=getattr(args,'capture_backend','pillow'))

@@ -185,7 +185,7 @@ def environment(observation,model,combo=-1,b2b=0,clock=0.):
 
 
 @profiled('plan')
-def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initial',allow_soft_drop=False):
+def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initial',allow_soft_drop=False,planner=None,tracker=None,cache=None,guard=None,search_report=None,seed=0):
     candidates=timed_call('candidate_search',env.get_next_states,include_hold=allow_hold,allow_soft_drop=allow_soft_drop)
     # Unrestricted search was designed for fresh spawns. During a measured
     # mid-piece replan, the previous successful rotation is still the last
@@ -206,8 +206,18 @@ def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initia
     if not allow_soft_drop and any('s' in value[1] for _,value in entries):
         raise DetectionError('Restricted search produced an unsupported movement')
     if not entries:raise DetectionError('No supported placement')
-    values=timed_call('model_inference',model.batch_predict,[v[0] for _,v in entries],device)
-    selected=int(np.argmax(values))
+    if planner is None:
+        values=timed_call('model_inference',model.batch_predict,[v[0] for _,v in entries],device)
+        selected=int(np.argmax(values))
+    else:
+        from tetris_ai.mcts_search import choose as search_choose
+        from tetris_ai.bag_search import blind_states
+        selected,info=timed_call('mcts_search',search_choose,env,entries,model,tracker,device,
+            cache=cache,guard=guard,allow_soft_drop=allow_soft_drop,seed=seed,**planner)
+        if search_report is not None:search_report(info)
+        # Audit only needs the raw candidate Qs when explicitly enabled.
+        values=model.batch_predict(blind_states([v[0] for _,v in entries]),device) if audit is not None else None
+    if guard is not None:guard()
     action,(_,sequence)=entries[selected]
     predicted=copy.deepcopy(env)
     timed_call('prediction_replay',predicted.play_moves,action,mode='realistic',move_seq=sequence)

@@ -27,7 +27,7 @@ class MCTSTests(unittest.TestCase):
         before=pickle.dumps(board)
         def plan(b):
             i,r=choose(b,entries,Evaluator(),tracker,depth=7,root_width=2,scenarios=1,method='mcts',simulations=2)
-            r.pop('elapsed_ms')
+            for key in ('elapsed_ms','candidate_ms','inference_ms','simulation_ms'):r.pop(key)
             return i,r
         i,r=plan(board)
         self.assertEqual(pickle.dumps(board),before)
@@ -36,6 +36,27 @@ class MCTSTests(unittest.TestCase):
         self.assertGreaterEqual(r['expanded'],7)
         changed=copy.deepcopy(board);changed.bag=list(reversed(changed.bag));changed.piece_rng=random.Random(88)
         self.assertEqual((i,r),plan(changed))
+
+    def test_batched_search_matches_serial(self):
+        board=VersusBoard(seed=18)
+        tracker=PublicBagTracker(board.current_piece,board.queue)
+        entries=list(board.get_next_states().items())
+        opts=dict(method='mcts',depth=3,root_width=2,scenarios=2,simulations=2)
+        i,a=choose(board,entries,Evaluator(),tracker,**opts)
+        j,b=choose(board,entries,Evaluator(),tracker,batch_size=512,**opts)
+        self.assertEqual(i,j)
+        np.testing.assert_allclose(a['scores'],b['scores'])
+        self.assertEqual(a['expanded'],b['expanded'])
+        self.assertLessEqual(b['predictions'],a['predictions'])
+
+    def test_adaptive_presets(self):
+        from tetris_ai.adaptive_search import settings
+        board=VersusBoard(seed=5)
+        self.assertEqual(settings(board)['depth'],7)
+        s=settings(board,budget_ms=250)
+        self.assertEqual(s['depth'],2)
+        self.assertEqual(s['root_width'],2)
+        self.assertEqual(s['scenarios'],1)
 
     def test_deadline_fallback(self):
         board=VersusBoard(seed=12)

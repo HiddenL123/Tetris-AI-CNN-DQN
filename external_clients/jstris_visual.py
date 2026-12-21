@@ -484,6 +484,13 @@ def run(args):
         if args.client!='jstris':raise DetectionError('Soft-drop pilot is currently supported only for Jstris local practice')
         config['keys']['s']=getattr(args,'soft_drop_key',None) or config['keys'].get('s','DOWN')
     if not 1<=args.max_pieces:raise ValueError('Piece limit must be positive')
+    from tetris_ai.adaptive_search import settings as adaptive_settings
+    from tetris_ai.mcts_search import EvaluationCache
+    from tetris_ai.bag_search import PublicBagTracker
+    search_mode=getattr(args,'search_mode','greedy')
+    if search_mode!='greedy' and args.client!='jstris':raise DetectionError('MCTS is supported only in fresh Jstris solo practice')
+    if search_mode!='greedy' and len(config['queue'])!=5:raise DetectionError('MCTS requires exactly five calibrated preview slots')
+    tracker=None; cache=EvaluationCache(128) if search_mode!='greedy' else None
     prepared=session_model(args,activity)
     model=prepared.model;device=prepared.device
     trace('model_ready', reused=getattr(args,'prepared_model',None) is not None, preparation_seconds=prepared.timings,device=device,threads=prepared.threads)
@@ -531,12 +538,30 @@ def run(args):
             env.placement_rate=args.pps
             activity('Planning placement')
             audit=(lambda kind,**data:debug_event(kind,step=step,**data)) if debug_event is not None else None
-            action,sequence,predicted=choose(env,model,device=device,audit=audit,allow_soft_drop=config['allow_soft_drop'])
+            planner=None;search_info={}
+            if search_mode!='greedy':
+                if tracker is None:
+                    if step!=0:raise DetectionError('MCTS requires a fresh observed bag boundary')
+                    try:tracker=PublicBagTracker(observation.piece,observation.queue)
+                    except ValueError as error:raise DetectionError(str(error)) from error
+                if tracker.queue!=list(observation.queue):raise DetectionError('Public bag tracker lost synchronization')
+                planner=adaptive_settings(env,max_depth=args.search_depth,root_width=args.search_roots,
+                    scenarios=args.search_scenarios,simulations=args.search_simulations,budget_ms=args.search_budget_ms,
+                    adaptive=search_mode=='adaptive')
+                planner['batch_size']=args.search_batch_size
+            def report_search(info):
+                search_info.update(info)
+                trace('mcts_decision',step=step,**info)
+                activity(f"MCTS depth {info['depth']} | rounds {info['completed_rounds']} | nodes {info['expanded']} | {info['elapsed_ms']:.0f} ms" if info['completed_rounds'] else f"MCTS budget expired; greedy fallback | {info['elapsed_ms']:.0f} ms")
+            action,sequence,predicted=choose(env,model,device=device,audit=audit,allow_soft_drop=config['allow_soft_drop'],
+                planner=planner,tracker=tracker,cache=cache,guard=keyboard.guard,search_report=report_search,seed=step*100+81000)
+            draws=1+int(action[2] and observation.hold==-1)
             initial_predicted=predicted if audit is not None else None
             record=dict(step=step,current=PIECE_NAMES[observation.piece],hold=observation.hold,queue=observation.queue,
                 origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
                 pace_ceiling_pps=args.pps,reaction_ms=args.reaction_ms,timing_jitter=args.timing_jitter,
                 timing_seed=args.timing_seed,sampled_reaction_ms=reaction_delay*1000.,minimum_lock_interval=placement_interval)
+            if search_info:record['search']={k:search_info[k] for k in ('depth','completed_rounds','expanded','elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_hits')}
             trace('placement_plan', **record)
             print(json.dumps(record),flush=True)
             if not args.play:
@@ -559,6 +584,9 @@ def run(args):
                 last_seen,combo,b2b,_=wait_for_advance(config,env,None,keyboard)
                 last_lock=time.monotonic()
                 locked=last_seen.board;current=last_seen.piece;hold=last_seen.hold;expected_queue=last_seen.queue
+                if tracker is not None:
+                    try:tracker.advance(last_seen.queue,1)
+                    except ValueError as error:raise DetectionError(str(error)) from error
                 trace('automatic_lock_observed',step=step,garbage_rows_received=last_seen.garbage_rows_received,garbage_holes=list(last_seen.garbage_holes))
                 print('Queue changed while planning; discarded old plan.',flush=True)
                 continue
@@ -596,6 +624,9 @@ def run(args):
             record['garbage_rows_received']=verified.garbage_rows_received
             record['garbage_holes']=list(verified.garbage_holes)
             trace('verified_placement', **record)
+            if tracker is not None:
+                try:tracker.advance(verified.queue,draws)
+                except ValueError as error:raise DetectionError(str(error)) from error
             if audit is not None:
                 from external_clients.decision_audit import compare_boards,compare_after_garbage,safe_emit
                 safe_emit(audit,'placement_comparison',lambda:dict(
@@ -632,6 +663,13 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.set_defaults(stop=None,report=None)
     p.add_argument('--client',choices=CLIENTS,default='jstris')
+    p.add_argument('--search-mode',choices=('greedy','mcts','adaptive'),default='greedy')
+    p.add_argument('--search-depth',type=int,choices=range(1,8),default=7)
+    p.add_argument('--search-budget-ms',type=float,default=250.)
+    p.add_argument('--search-roots',type=int,default=4)
+    p.add_argument('--search-scenarios',type=int,default=2)
+    p.add_argument('--search-simulations',type=int,default=4)
+    p.add_argument('--search-batch-size',type=int,default=256)
     p.add_argument('--inference-device',choices=('cpu','cuda'),default='cpu',help='Opt-in inference device; benchmark agreement before selecting CUDA')
     p.add_argument('--inference-threads',type=int,default=2,choices=range(1,33),metavar='1..32')
     p.add_argument('--capture-backend',choices=('pillow','mss','mss-region'),default='pillow',help='Optional synchronous capture backend; calibration remains Pillow')
