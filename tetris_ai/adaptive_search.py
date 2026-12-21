@@ -1,6 +1,5 @@
 """Bounded planning presets. Depth is a maximum, never a promise."""
 import math
-import numpy as np
 
 
 def settings(board,max_depth=7,root_width=4,scenarios=2,simulations=4,budget_ms=None,adaptive=True):

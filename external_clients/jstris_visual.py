@@ -599,10 +599,13 @@ def run(args):
                 swapped=stable(config,locked,next_piece,keyboard)
                 if swapped.hold!=observation.piece or swapped.queue[:len(next_queue)]!=next_queue:
                     raise DetectionError('Hold/preview did not change as expected')
+                # Preserve the search-selected landing when it remains reachable after
+                # the verified hold; otherwise let legal greedy correction take over.
+                preferred=(action[0],action[1],False,action[3]) if search_mode!='greedy' else None
                 observation=swapped;env=environment(observation,model,combo,b2b,time.monotonic()-started)
                 env.placement_rate=args.pps
-                env.hold_used=True;action,sequence,predicted=choose(env,model,device=device,allow_hold=False,audit=audit,audit_stage='post_hold',allow_soft_drop=config['allow_soft_drop'])
-                record.update(executed_after_hold=sequence)
+                env.hold_used=True;action,sequence,predicted=choose(env,model,device=device,allow_hold=False,audit=audit,audit_stage='post_hold',allow_soft_drop=config['allow_soft_drop'],preferred_action=preferred,guard=keyboard.guard)
+                record.update(executed_after_hold=sequence,search_hold_landing_preserved=(action==preferred) if preferred is not None else None)
                 trace('post_hold_plan', step=step, sequence=sequence)
             # Base the next deadline on the actual previous lock, never a global
             # schedule: slow inference must not be followed by catch-up bursts.

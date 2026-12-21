@@ -185,7 +185,7 @@ def environment(observation,model,combo=-1,b2b=0,clock=0.):
 
 
 @profiled('plan')
-def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initial',allow_soft_drop=False,planner=None,tracker=None,cache=None,guard=None,search_report=None,seed=0):
+def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initial',allow_soft_drop=False,planner=None,tracker=None,cache=None,guard=None,search_report=None,seed=0,preferred_action=None):
     candidates=timed_call('candidate_search',env.get_next_states,include_hold=allow_hold,allow_soft_drop=allow_soft_drop)
     # Unrestricted search was designed for fresh spawns. During a measured
     # mid-piece replan, the previous successful rotation is still the last
@@ -209,6 +209,8 @@ def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initia
     if planner is None:
         values=timed_call('model_inference',model.batch_predict,[v[0] for _,v in entries],device)
         selected=int(np.argmax(values))
+        if preferred_action is not None:
+            selected=next((i for i,(action,_) in enumerate(entries) if action==preferred_action),selected)
     else:
         from tetris_ai.mcts_search import choose as search_choose
         from tetris_ai.bag_search import blind_states

@@ -177,6 +177,7 @@ def train(args):
         # Full checkpoints contain Python objects; only resume trusted local files.
         checkpoint = torch.load(args.resume, map_location="cpu", weights_only=False)
         if checkpoint['config'].get('mcts_policy')!=mcts:raise ValueError('Resume must preserve MCTS policy settings')
+        if mcts and (args.steps<checkpoint['step'] or args.memory!=checkpoint['config']['memory'] or args.search_backend!=checkpoint['config']['search_backend'] or args.seed!=checkpoint['config']['seed']):raise ValueError('MCTS resume requires original seed, memory and backend and a nondecreasing total step budget')
         if checkpoint['config'].get('elite_spec') != spec:
             raise ValueError('Full resume must use the same experiment and opponent roster')
         if spec:
@@ -432,7 +433,7 @@ def train(args):
                 state=blind_states([state])[0]
             if elite:
                 before, sent_before = env.player.generated, env.player.sent
-            reward, done = env.step(action, sequence, opponent_model=opponent)
+            reward, done = env.step(action, sequence, opponent_model=opponent,mode='realistic' if mcts else 'fast')
             if elite:
                 extra = bonus(env.player,before,elite.coefficient)
                 reward += extra
