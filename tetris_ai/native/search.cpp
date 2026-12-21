@@ -1,4 +1,5 @@
-// Ordered placement enumeration only. Python owns rules, observations and RNG.
+// Ordered placement enumeration, candidate geometry and exact movement replay.
+// Python owns rules, observations, attack accounting and RNG.
 // The C ABI uses caller-owned buffers; no C++ objects cross the boundary.
 #include <algorithm>
 #include <cstdint>
@@ -10,7 +11,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-EXPORT int tetris_search_abi() { return 1; }
+EXPORT int tetris_search_abi() { return 2; }
 
 struct Node {
     int x, y, rotation, last, depth, parent;
@@ -127,4 +128,108 @@ EXPORT int tetris_enumerate(
     } catch (...) {
         return -3; // Never propagate C++ exceptions through ctypes.
     }
+}
+
+// Batch candidate preparation for binary 10-column boards. Row bitmasks
+// preserve all occupied cells, including hidden rows. No floating arithmetic.
+// Output: original placed board, line-cleared board, (lines, holes, bump, sumheight).
+EXPORT int tetris_candidate_geometry(
+    const uint8_t* board, int height, int hidden, const int32_t* shapes,
+    const int32_t* placements, int count, uint8_t* placed, uint8_t* cleared,
+    int32_t* stats) noexcept {
+    if (!board || !shapes || !placements || !placed || !cleared || !stats ||
+        height < 4 || height > 128 || hidden < 0 || hidden >= height ||
+        count < 1 || count > 100000) return -1;
+    constexpr int width = 10;
+    constexpr uint16_t full = (1u << width) - 1;
+    uint16_t base[128] = {};
+    for (int y=0; y<height; ++y)
+        for (int x=0; x<width; ++x) {
+            uint8_t v=board[y*width+x];
+            if (v>1) return -1;
+            if (v) base[y] |= uint16_t(1u<<x);
+        }
+    for (int i=0; i<32; ++i) if (shapes[i]<0 || shapes[i]>3) return -1;
+    for (int i=0; i<count; ++i) {
+        int x=placements[i*3], y=placements[i*3+1], r=placements[i*3+2];
+        if (r<0 || r>3 || x < -3 || x>=width || y < -3 || y>=height) return -1;
+        uint16_t rows[128], rest[128]={};
+        std::copy(base,base+height,rows);
+        for (int k=0;k<4;++k) {
+            int bx=x+shapes[r*8+k*2], by=y+shapes[r*8+k*2+1];
+            if (bx<0 || bx>=width || by<0 || by>=height) return -1;
+            // Match Python _add_piece_to_board: set, rather than toggle.
+            rows[by] |= uint16_t(1u<<bx);
+        }
+        int dst=height-1;
+        for (int j=height-1;j>=0;--j)
+            if (rows[j]!=full) rest[dst--]=rows[j];
+        int holes=0, bump=0, sumheight=0, previous=0;
+        for (int col=0;col<width;++col) {
+            int h=0;bool seen=false;
+            for (int row=hidden;row<height;++row) {
+                bool filled=(rest[row]>>col)&1u;
+                if (filled && !seen) {seen=true;h=height-row;}
+                if (!filled && seen) ++holes;
+            }
+            sumheight+=h;
+            if(col) bump+=h>=previous?h-previous:previous-h;
+            previous=h;
+        }
+        auto offset=static_cast<size_t>(i)*height*width;
+        for(int j=0;j<height;++j)
+            for(int k=0;k<width;++k) {
+                placed[offset+j*width+k]=uint8_t((rows[j]>>k)&1u);
+                cleared[offset+j*width+k]=uint8_t((rest[j]>>k)&1u);
+            }
+        stats[4*i]=dst+1;stats[4*i+1]=holes;stats[4*i+2]=bump;stats[4*i+3]=sumheight;
+    }
+    return 0;
+}
+
+// Reproduce Tetris.move/rotate/hard_drop without changing Python's lock,
+// scoring, queue, RNG or garbage semantics. last=0 means preserve original
+// last_move; 1 means horizontal movement; 2 means successful rotation.
+EXPORT int tetris_replay_landing(
+    const uint8_t* board, int height, int width, const int32_t* shapes,
+    const int32_t* kicks, const int32_t* counts,
+    int x, int y, int r, int rotate_enabled,
+    const uint8_t* sequence, int length, int32_t* result) noexcept {
+    if(!board || !shapes || !kicks || !counts || !sequence || !result ||
+       height<4 || height>128 || width!=10 || r<0 || r>3 || length<1 || length>4096 ||
+       x < -4 || x>=width+4 || y < -4 || y>=height+4) return -1;
+    for(int i=0;i<32;++i) if(shapes[i]<0 || shapes[i]>3) return -1;
+    for(int i=0;i<8;++i) if(counts[i]<1 || counts[i]>5) return -1;
+    for(int i=0;i<80;++i) if(kicks[i]<-4 || kicks[i]>4) return -1;
+    auto valid=[&](int px,int py,int pr){
+        for(int k=0;k<4;++k) {
+            int bx=px+shapes[pr*8+k*2],by=py+shapes[pr*8+k*2+1];
+            if(bx<0||bx>=width||by<0||by>=height||board[by*width+bx]) return false;
+        }
+        return true;
+    };
+    // Unsupported starting state uses the reference implementation.
+    if(!valid(x,y,r))return -1;
+    int last=0;
+    for(int i=0;i<length;++i) {
+        unsigned char key=sequence[i];
+        if(key==' ')break;
+        if(key=='a'||key=='d'||key=='s') {
+            int nx=x+(key=='a'?-1:key=='d'?1:0),ny=y+(key=='s');
+            if(!valid(nx,ny,r)) return -2;
+            x=nx;y=ny;if(key!='s')last=1;
+        } else if(key=='q'||key=='e') {
+            if(!rotate_enabled)continue;
+            int direction=(key=='q'),nr=(r+(direction?3:1))%4,group=r*2+direction;
+            bool ok=false;
+            for(int k=0;k<counts[group];++k) {
+                int nx=x+kicks[group*10+k*2],ny=y-kicks[group*10+k*2+1];
+                if(valid(nx,ny,nr)){x=nx;y=ny;r=nr;last=2;ok=true;break;}
+            }
+            if(!ok)return -2;
+        } else return -1;
+    }
+    while(valid(x,y+1,r))++y;
+    result[0]=x;result[1]=y;result[2]=r;result[3]=last;
+    return 0;
 }

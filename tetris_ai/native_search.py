@@ -15,6 +15,7 @@ _mode = os.environ.get('TETRIS_SEARCH_BACKEND', 'auto')
 _library = None
 _loaded = False
 _load_error = None
+_exact_kernels = os.environ.get('TETRIS_EXACT_NATIVE', '0') == '1'
 
 
 def library_path():
@@ -31,7 +32,7 @@ def _load():
             lib = ctypes.CDLL(str(library_path()))
             lib.tetris_search_abi.argtypes = []
             lib.tetris_search_abi.restype = ctypes.c_int
-            if lib.tetris_search_abi() != 1:
+            if lib.tetris_search_abi() != 2:
                 raise OSError('Native search ABI mismatch; rebuild the module')
             byte_array = np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')
             int_array = np.ctypeslib.ndpointer(dtype=np.int32, flags='C_CONTIGUOUS')
@@ -40,6 +41,12 @@ def _load():
                                            int_array, *([integer] * 5), int_array, integer,
                                            byte_array, integer]
             lib.tetris_enumerate.restype = integer
+            lib.tetris_candidate_geometry.argtypes = [byte_array, integer, integer, int_array,
+                                                       int_array, integer, byte_array, byte_array, int_array]
+            lib.tetris_candidate_geometry.restype = integer
+            lib.tetris_replay_landing.argtypes = [byte_array, integer, integer, int_array, int_array,
+                                                  int_array, *([integer]*4), byte_array, integer, int_array]
+            lib.tetris_replay_landing.restype = integer
             _library = lib
         except (OSError, AttributeError) as error:
             _load_error = str(error)
@@ -106,3 +113,71 @@ def enumerate_placements(env):
         sequence = list(paths[offset:offset + length].tobytes().decode('ascii'))
         result.append(((x, y), rotation * 90, ('', 'other', 'rotate')[last], sequence))
     return result
+
+
+def set_exact_kernels(enabled):
+    """Opt-in: keep legacy candidate encoding and replay as the reference."""
+    global _exact_kernels
+    if enabled and backend() != 'native':
+        raise RuntimeError('Exact native kernels require a rebuilt native backend')
+    _exact_kernels = bool(enabled)
+
+
+def exact_kernels():
+    return _exact_kernels and backend() == 'native'
+
+
+def candidate_geometry(env, placements):
+    if not exact_kernels() or not placements:
+        return None
+    board = np.asarray(env.board)
+    if board.ndim != 2 or board.shape[1] != 10 or np.any((board != 0) & (board != 1)):
+        return None
+    board = np.ascontiguousarray(board, dtype=np.uint8)
+    height, width = board.shape
+    if not 4 <= height <= 128 or not 0 <= env.hidden_rows < height:
+        return None
+    shapes = np.asarray([TETROMINOS[env.current_piece][r] for r in (0,90,180,270)],dtype=np.int32)
+    poses = np.asarray([(p[0],p[1],r//90) for p,r,_,_ in placements],dtype=np.int32)
+    count = len(poses)
+    placed = np.empty((count,height,width),dtype=np.uint8)
+    cleared = np.empty_like(placed)
+    stats = np.empty((count,4),dtype=np.int32)
+    status = _library.tetris_candidate_geometry(board,height,env.hidden_rows,shapes,poses,count,placed,cleared,stats)
+    if status != 0:
+        raise RuntimeError(f'Native candidate geometry failed with status {status}')
+    return placed,cleared,stats
+
+
+def replay_landing(env, sequence):
+    if not exact_kernels() or not sequence or any(k not in ('a','d','s','q','e',' ') for k in sequence):
+        return None
+    board = np.asarray(env.board)
+    if board.ndim != 2 or board.shape[1] != 10:
+        return None
+    board = np.ascontiguousarray(board == env.MAP_BLOCK,dtype=np.uint8)
+    height,width = board.shape
+    if env.current_rotation not in (0,90,180,270):
+        return None
+    shapes=np.asarray([TETROMINOS[env.current_piece][r] for r in (0,90,180,270)],dtype=np.int32)
+    table=env.KICKS.get(env.current_piece,env.KICKS['default'])
+    kicks=np.zeros((4,2,5,2),dtype=np.int32)
+    counts=np.empty((4,2),dtype=np.int32)
+    for r in range(4):
+        for direction,delta in enumerate((1,-1)):
+            offsets=table.get((r*90,((r+delta)%4)*90),[(0,0)])
+            if not 1<=len(offsets)<=5 or any(abs(v)>4 for pair in offsets for v in pair):
+                return None
+            counts[r,direction]=len(offsets);kicks[r,direction,:len(offsets)]=offsets
+    seq=np.frombuffer(''.join(sequence).encode('ascii'),dtype=np.uint8)
+    result=np.empty(4,dtype=np.int32)
+    status=_library.tetris_replay_landing(board,height,width,shapes,kicks,counts,
+        *map(int,env.current_pos),env.current_rotation//90,int(env.current_piece!=6),seq,len(seq),result)
+    if status==-1:
+        return None
+    if status!=0:
+        # Fall back to the original replay so invalid paths fail at exactly the
+        # same intermediate state with the same exception.
+        return None
+    x,y,r,last=map(int,result)
+    return [x,y],r*90,last

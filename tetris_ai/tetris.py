@@ -335,6 +335,14 @@ class Tetris:
 
     def _clear_lines(self, board, last_move="Default", action=None):
         """Clears completed lines in a board"""
+        native=getattr(self,'_native_candidate',None)
+        if native is not None and native[0] is board:
+            lines=int(native[2][0])
+            spin="No"
+            if lines:
+                pos,rot,piece=(self.current_pos,self.current_rotation,self.current_piece) if action is None else (action[:2],action[2],action[3])
+                spin=self.check_t_spin(board,pos,rot,piece,last_move)
+            return lines,self.calculate_lines_sent(lines,spin,self.back_to_back),native[1]
         # Check if lines can be cleared
         lines_to_clear = [index for index, row in enumerate(board) if sum(row) == Tetris.BOARD_WIDTH]
         t_spin = "No"
