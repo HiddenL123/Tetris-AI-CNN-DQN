@@ -374,3 +374,5 @@ See [V1 MCTS-DQN and GUI](docs/mcts_v1_release.md). Use `python -m scripts.run_m
 ### Exact native search optimization
 
 Rebuild the native library after the ABI change: `python -m scripts.build_native_search`. See [C++ exact kernels and parity benchmark](docs/native_exact_search.md). The new candidate geometry and movement replay kernels are opt-in; the prior native enumerator remains the reference.
+
+Experimental [bit-parallel native placement generation](docs/bitparallel_movegen.md): select `--movegen bitparallel` in the MCTS evaluator after rebuilding and validating. The legacy BFS remains default.
