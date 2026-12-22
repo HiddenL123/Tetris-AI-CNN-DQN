@@ -1,0 +1,574 @@
+// Included by search.cpp: complete standard-board sampled MCTS core.
+// Python supplies public sampled continuations, legal root witnesses and a
+// batched FP32 evaluator. No Python calls occur during internal expansion.
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <memory>
+#include <list>
+#include <chrono>
+#include <limits>
+#include <stdexcept>
+
+namespace fullsearch {
+using I=int32_t;
+using Clock=std::chrono::steady_clock;
+constexpr int H=22, W=10, Q=5, V=200, SC=64, A=5, BAG=39;
+using Rows=std::array<uint16_t,H>;
+struct Packet { I lines; double due; };
+struct State {
+    Rows rows{};
+    std::array<I,Q> queue{};
+    std::array<I,BAG> bag{};
+    int bag_count=0,draw=0,piece=0,hold=-1,x=3,y=0,r=0,last=0;
+    int used=0,dead=0,combo=-1,b2b=0,step=0;
+    int lines=0,spin=0,attack=0,sent=0,cancelled=0,received=0;
+    int generated_total=0,sent_total=0,cancelled_total=0,received_total=0,clear_total=0,score=0;
+    double clock=0,rate=1,next_lock=0;
+    uint64_t rng=0;
+    std::vector<Packet> pending;
+};
+struct Action { I x,y,r,hold,last; };
+struct Input {
+    std::array<uint8_t,V> board{};
+    std::array<float,SC> scalars{};
+    std::array<float,A> action{};
+};
+struct Config {
+    const I* shapes; const I* kicks; const I* counts; const I* corners;
+    const I* attacks; const double* rule_vec;
+    int version,scalar_count,max_depth,soft,root_dedup,internal_dedup,graph,qcache,persistent,coverage;
+    int cap,block,garbage,garbage_total,depth,root_width,scenarios,simulations,batch,backup_mean;
+    double recovery,messiness,exploration,temperature,k,alpha,budget_ms;
+};
+struct Stats {
+    double candidate_ms=0,inference_ms=0,simulation_ms=0,cache_ms=0;
+    int evaluated_candidates=0,predictions=0,expanded=0,root_duplicates=0,pathless_candidates=0;
+    int sample_hits=0,sample_misses=0,frontier_duplicates=0,graph_hits=0,graph_nodes=0,expansion_hits=0,expansion_misses=0;
+    int unique_boards=0,unique_public_states=0,unique_sampled_states=0,complete=0,root_count=0,baseline=0,selected=0;
+};
+struct Result { double value=0; I placements=0,generated=0,tsd=0,survived=0; };
+using Evaluate=int(*)(void*,const uint8_t*,const float*,const float*,int,int,double*);
+using Guard=int(*)(void*);
+struct Stopped {};
+static double ms(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
+template<class T> static void add(std::string& k,const T& v){
+    k.append(reinterpret_cast<const char*>(&v),sizeof(v));
+}
+static std::string board_key(const Rows& rows){
+    return std::string(reinterpret_cast<const char*>(rows.data()),sizeof(rows));
+}
+static std::string public_key(const State& s,const Config& c){
+    std::string k=board_key(s.rows);
+    for(auto v:s.queue)add(k,v);
+    for(int v:{s.piece,s.hold,s.x,s.y,s.r,s.last,s.used,s.dead,s.combo,s.b2b})add(k,v);
+    add(k,s.clock);add(k,s.rate);add(k,s.next_lock);
+    const size_t n=s.pending.size();add(k,n);
+    for(auto p:s.pending){add(k,p.lines);add(k,p.due);}
+    // Include all context that can vary between placements/episodes.
+    for(int v:{c.version,c.max_depth,c.soft,c.internal_dedup,c.cap,c.block,c.garbage,c.garbage_total})add(k,v);
+    add(k,c.recovery);add(k,c.messiness);
+    k.append(reinterpret_cast<const char*>(c.attacks),22*sizeof(I));
+    k.append(reinterpret_cast<const char*>(c.rule_vec),26*sizeof(double));
+    return k;
+}
+static std::string sampled_key(const State& s,const Config& c,int remaining){
+    auto k=public_key(s,c);
+    add(k,remaining);add(k,s.rng);
+    const int left=s.bag_count-s.draw;add(k,left);
+    for(int i=s.draw;i<s.bag_count;++i)add(k,s.bag[i]);
+    for(int v:{s.step,s.lines,s.spin,s.attack,s.sent,s.cancelled,s.received,s.generated_total,
+               s.sent_total,s.cancelled_total,s.received_total,s.clear_total,s.score})add(k,v);
+    return k;
+}
+static std::string input_key(const Input& a,int sc){
+    std::string k(reinterpret_cast<const char*>(a.board.data()),V);
+    k.append(reinterpret_cast<const char*>(a.scalars.data()),sc*sizeof(float));
+    k.append(reinterpret_cast<const char*>(a.action.data()),A*sizeof(float));
+    return k;
+}
+// Bounded session caches; ordered eviction is deterministic.
+template<class T> struct Lru {
+    using Item=std::pair<T,typename std::list<std::string>::iterator>;
+    size_t capacity;
+    std::list<std::string> order;
+    std::unordered_map<std::string,Item> map;
+    explicit Lru(size_t n):capacity(n){}
+    T* get(const std::string& k){
+        auto it=map.find(k);if(it==map.end())return nullptr;
+        order.splice(order.end(),order,it->second.second);return &it->second.first;
+    }
+    void put(const std::string& k,T v){
+        if(auto* p=get(k)){*p=std::move(v);return;}
+        order.push_back(k);map.emplace(k,Item{std::move(v),std::prev(order.end())});
+        if(map.size()>capacity){map.erase(order.front());order.pop_front();}
+    }
+};
+struct Expansion {
+    std::vector<Action> actions;
+    std::vector<Input> inputs;
+    std::vector<double> q;
+    double potential=0;
+};
+struct Session {
+    Lru<double> q{32768};
+    Lru<std::shared_ptr<Expansion>> expansions{128};
+};
+struct Node;
+struct Edge { Node* node=nullptr;double reward=0,total=0;int visits=0; };
+struct Node {
+    State s;
+    int remaining=0,visits=0;
+    std::shared_ptr<Expansion> expansion;
+    std::vector<int> order;
+    std::vector<double> prior;
+    std::unordered_map<int,Edge> children;
+    Node(State state,int left):s(std::move(state)),remaining(left){}
+};
+static const I* shape(const Config& c,int piece,int rot=0){return c.shapes+32*piece+8*rot;}
+static bool valid(const State& s,const Config& c,int piece,int x,int y,int r){
+    auto p=shape(c,piece,r);
+    for(int i=0;i<4;++i){
+        const int bx=x+p[2*i],by=y+p[2*i+1];
+        if(bx<0||bx>=W||by<0||by>=H||(s.rows[by]&(1u<<bx)))return false;
+    }
+    return true;
+}
+static void spawn(State& s,const Config& c){
+    if(s.draw>=s.bag_count)throw std::runtime_error("sampled bag exhausted");
+    s.piece=s.queue[0];std::move(s.queue.begin()+1,s.queue.end(),s.queue.begin());
+    s.queue.back()=s.bag[s.draw++];s.x=3;s.y=0;s.r=0;s.last=0;++s.step;
+    s.dead|=!valid(s,c,s.piece,s.x,s.y,s.r);
+}
+static void hold(State& s,const Config& c){
+    if(s.used)return;
+    if(s.hold==-1){s.hold=s.piece;spawn(s,c);}
+    else{
+        std::swap(s.piece,s.hold);s.x=3;s.y=0;s.r=0;
+        s.dead|=!valid(s,c,s.piece,s.x,s.y,s.r);
+    }
+    s.used=1;
+}
+static int attack(const Config& c,int lines,int spin,int combo,int b2b,bool perfect){
+    if(!lines)return 0;
+    const int offset=spin==2?5:spin==1?9:0, count=spin==2?4:spin==1?3:5;
+    return c.attacks[offset+std::min(lines,count-1)]
+        +((lines==4||spin)&&b2b?c.attacks[20]:0)
+        +c.attacks[12+std::min(7,std::max(0,combo))]+(perfect?c.attacks[21]:0);
+}
+static int spin_at(const Config& c,const uint8_t* placed,const Action& a,int piece){
+    if(piece!=1||a.last!=2)return 0;
+    const I* corners=c.corners+8*a.r;
+    int n=0,f=0;
+    for(int i=0;i<4;++i){
+        int x=a.x+corners[2*i],y=a.y+corners[2*i+1];
+        if(x<0||x>=W||y<0||y>=H||placed[y*W+x]){++n;if(i<2)++f;}
+    }
+    return n>=3?(f==2?2:1):0;
+}
+static std::string landing(const Config& c,const Action& a,int piece){
+    std::array<int,4> cells{};
+    const I* p=shape(c,piece,a.r);
+    for(int i=0;i<4;++i)cells[i]=(a.y+p[2*i+1])*W+a.x+p[2*i];
+    std::sort(cells.begin(),cells.end());
+    std::string key;for(int v:cells)add(key,v);
+    add(key,a.hold);add(key,piece);const bool spin=piece==1&&a.last==2;add(key,spin);
+    return key;
+}
+static double potential(const State& s,const Config& c){
+    if(c.version<4)return 0;
+    I h[3];
+    if(tetris_rows_health(s.rows.data(),H,2,h))throw std::runtime_error("health");
+    const int high=std::max(0,h[2]-12);
+    return c.recovery*-std::min(4.,.04*h[0]+.005*h[1]+.015*high*high);
+}
+static void context(const State& s,const Config& c,Input& out,double pot){
+    auto& v=out.scalars;
+    int total=0,due=0;double wait=s.pending.empty()?0:std::numeric_limits<double>::infinity();
+    for(auto p:s.pending){total+=p.lines;if(p.due<=s.clock)due+=p.lines;wait=std::min(wait,std::max(0.,p.due-s.clock));}
+    const double extra[]={s.combo/10.,s.b2b/10.,total/22.,due/22.,wait/5.,
+        s.pending.size()/10.,0.,0.,0.,s.clock/300.,s.rate/2.};
+    for(int i=0;i<11;++i)v[14+i]=static_cast<float>(extra[i]);
+    for(int i=0;i<26;++i)v[25+i]=static_cast<float>(c.rule_vec[i]);
+    if(c.version>=4)v[c.scalar_count-1]=static_cast<float>(pot);
+}
+static void projected(const State& s,const Config& c,Input& out,int lines,int spin,int atk){
+    if(c.version!=5)return;
+    int outgoing=atk,total=0,due[4]={};
+    for(auto p:s.pending){
+        const int n=std::min(outgoing,int(p.lines));outgoing-=n;p.lines-=n;total+=p.lines;
+        for(int j=0;j<4;++j)if(p.due<=s.next_lock+j/s.rate)due[j]+=p.lines;
+    }
+    const int recv=lines&&c.block?0:std::min(c.cap,due[0]);
+    const int combo=lines?s.combo+1:-1,b2b=lines?((lines==4||spin)?s.b2b+1:0):s.b2b;
+    const double f[]={combo/10.,b2b/10.,double(spin==1),double(spin==2),(atk-outgoing)/22.,
+        outgoing/22.,due[0]/22.,recv/22.,(total-recv)/22.,due[1]/22.,due[2]/22.,due[3]/22.};
+    for(int j=0;j<12;++j)out.scalars[51+j]=static_cast<float>(f[j]);
+}
+static std::shared_ptr<Expansion> expand(const State& s,const Config& c){
+    auto result=std::make_shared<Expansion>();
+    result->potential=potential(s,c);
+    if(s.dead)return result;
+    for(int h=0;h<2;++h){
+        if(h&&s.used)break;
+        State b=s;if(h)hold(b,c);
+        if(b.dead||!valid(b,c,b.piece,b.x,b.y,b.r))continue;
+        constexpr int cap=12*13*64;
+        std::vector<I> metadata(cap*6);uint8_t dummy=0;
+        const int count=tetris_enumerate_rows(b.rows.data(),H,W,shape(c,b.piece),c.kicks+80*b.piece,
+            c.counts+8*b.piece,b.x,b.y,b.r,b.piece!=6,c.max_depth,c.soft,b.last==2,metadata.data(),cap,&dummy,0);
+        if(count<0)throw std::runtime_error("native reachability");
+        std::unordered_set<std::string> unique;
+        std::vector<Action> actions;std::vector<I> poses;
+        for(int i=0;i<count;++i){
+            auto p=metadata.data()+6*i;Action a{p[0],p[1],p[2],h,p[3]};
+            if(c.internal_dedup&&!unique.insert(landing(c,a,b.piece)).second)continue;
+            actions.push_back(a);poses.insert(poses.end(),{a.x,a.y,a.r});
+        }
+        const int n=static_cast<int>(actions.size());if(!n)continue;
+        std::vector<uint8_t> placed(n*H*W),cleared(n*H*W);std::vector<I> stats(n*4);
+        if(tetris_candidate_rows(b.rows.data(),H,2,shape(c,b.piece),poses.data(),n,placed.data(),cleared.data(),stats.data()))
+            throw std::runtime_error("native geometry");
+        const int draws=h&&s.hold==-1?2:1;
+        for(int i=0;i<n;++i){
+            const auto a=actions[i];Input in;
+            const auto* dst=cleared.data()+i*H*W;
+            std::copy(dst+2*W,dst+H*W,in.board.begin());
+            auto& v=in.scalars;
+            v[0]=static_cast<float>(s.queue[draws-1]);v[1]=static_cast<float>(h?s.piece:s.hold);
+            for(int j=0;j<Q;++j)v[2+j]=static_cast<float>(j+draws<Q?s.queue[j+draws]:-1);
+            const int lines=stats[4*i],spin=lines?spin_at(c,placed.data()+i*H*W,a,b.piece):0;
+            const bool perfect=lines&&std::none_of(dst,dst+H*W,[](uint8_t x){return x!=0;});
+            const int atk=attack(c,lines,spin,s.combo+1,s.b2b,perfect);
+            v[7]=static_cast<float>(atk);
+            for(int j=0;j<4;++j)v[8+j]=static_cast<float>(stats[4*i+j]);
+            v[12]=static_cast<float>(c.garbage);v[13]=static_cast<float>(c.garbage_total);
+            in.action={float(a.x),float(a.y),float(a.r*90),float(b.piece),float(c.garbage)};
+            context(s,c,in,result->potential);projected(s,c,in,lines,spin,atk);
+            result->actions.push_back(a);result->inputs.push_back(std::move(in));
+        }
+    }
+    return result;
+}
+// Match existing hold, witness replay, scoring and sampled garbage semantics.
+static bool transition(State& s,const Config& c,Action a,const uint8_t* witness,int length){
+    if(a.hold)hold(s,c);
+    if(!s.dead){
+        if(witness){
+            I pose[4];
+            if(tetris_replay_rows(s.rows.data(),H,W,shape(c,s.piece),c.kicks+80*s.piece,
+                c.counts+8*s.piece,s.x,s.y,s.r,s.piece!=6,witness,length,pose))return false;
+            a.x=pose[0];a.y=pose[1];a.r=pose[2];if(pose[3])s.last=pose[3];
+        }else{s.last=a.last;}
+        Rows out{};I st[3];
+        if(tetris_lock_rows(s.rows.data(),H,shape(c,s.piece,a.r),a.x,a.y,s.piece==1,s.last==2,
+            c.corners+8*a.r,out.data(),st))return false;
+        s.rows=out;s.lines=st[0];s.spin=st[1];s.attack=attack(c,s.lines,s.spin,s.combo+1,s.b2b,s.lines&&st[2]);
+        s.used=0;s.clear_total+=s.lines;s.score+=1+s.lines*s.lines*W;
+        s.combo=s.lines?s.combo+1:-1;
+        s.b2b=s.lines?((s.lines==4||s.spin)?s.b2b+1:0):s.b2b;
+        s.generated_total+=s.attack;spawn(s,c);
+    }
+    s.clock+=1/s.rate;
+    if(s.pending.empty()){
+        s.sent=s.attack;s.cancelled=s.received=0;
+    }else{
+        std::vector<I> pending;std::vector<double> due;
+        for(auto p:s.pending){pending.push_back(p.lines);due.push_back(p.due);}
+        I st[4];
+        if(tetris_garbage_rows(s.rows.data(),H,pending.data(),due.data(),static_cast<int>(pending.size()),
+            s.attack,s.lines,c.block,c.cap,s.clock,c.messiness,&s.rng,st))throw std::runtime_error("native garbage");
+        s.pending.clear();
+        for(size_t i=0;i<pending.size();++i)if(pending[i])s.pending.push_back({pending[i],due[i]});
+        s.sent=st[0];s.cancelled=st[1];s.received=st[2];s.dead|=st[3]!=0;
+    }
+    s.sent_total+=s.sent;s.cancelled_total+=s.cancelled;s.received_total+=s.received;
+    s.dead|=!valid(s,c,s.piece,s.x,s.y,s.r);
+    if(c.version==5)s.next_lock=s.clock+1/s.rate;
+    return true;
+}
+struct Job {
+    Node* node=nullptr;int root=0,scenario=0,placed=0,generated=0,tsd=0;
+    bool started=false,done=false;std::vector<std::pair<Node*,int>> path;
+    Result result;
+};
+struct Engine {
+    const Config& c;Session& session;Stats& stats;Evaluate evaluate;Guard guard;void* user;
+    Clock::time_point started=Clock::now();
+    std::vector<std::unique_ptr<Node>> nodes;
+    std::unordered_map<std::string,Node*> graph;
+    std::unordered_set<std::string> boards,publics,sampled;
+    Engine(const Config& cfg,Session& mem,Stats& st,Evaluate ev,Guard gd,void* u):
+        c(cfg),session(mem),stats(st),evaluate(ev),guard(gd),user(u){}
+    void check(bool budget=true){
+        if(guard&&guard(user))throw std::runtime_error("guard");
+        if(budget&&c.budget_ms>0&&ms(started)>=c.budget_ms)throw Stopped{};
+    }
+    Node* make(State s,int remaining,bool root=false){
+        if(!root&&(c.graph||c.coverage)){
+            auto t=Clock::now();auto key=sampled_key(s,c,remaining);
+            if(c.coverage){boards.insert(board_key(s.rows));publics.insert(public_key(s,c));sampled.insert(key);}
+            if(c.graph){
+                auto it=graph.find(key);
+                if(it!=graph.end()){++stats.graph_hits;stats.cache_ms+=ms(t);return it->second;}
+                nodes.push_back(std::make_unique<Node>(std::move(s),remaining));auto* n=nodes.back().get();
+                if(graph.size()<8192){graph.emplace(std::move(key),n);++stats.graph_nodes;}
+                stats.cache_ms+=ms(t);return n;
+            }
+            stats.cache_ms+=ms(t);
+        }
+        nodes.push_back(std::make_unique<Node>(std::move(s),remaining));return nodes.back().get();
+    }
+    void predict(const std::vector<const Input*>& inputs,std::vector<double>& out,int limit,bool budget=true){
+        out.resize(inputs.size());if(inputs.empty())return;
+        auto t=Clock::now();
+        std::vector<const Input*> pending;
+        std::vector<std::string> keys;
+        std::vector<std::vector<size_t>> scatter;
+        std::unordered_map<std::string,size_t> waiting;
+        for(size_t i=0;i<inputs.size();++i){
+            if(c.qcache){
+                auto key=input_key(*inputs[i],c.scalar_count);
+                if(auto* q=session.q.get(key)){out[i]=*q;++stats.sample_hits;continue;}
+                auto it=waiting.find(key);
+                if(it!=waiting.end()){scatter[it->second].push_back(i);++stats.frontier_duplicates;continue;}
+                waiting.emplace(key,pending.size());keys.push_back(std::move(key));++stats.sample_misses;
+            }
+            pending.push_back(inputs[i]);scatter.push_back({i});
+        }
+        stats.cache_ms+=ms(t);
+        const size_t batch=limit>0?size_t(limit):std::max<size_t>(1,pending.size());
+        for(size_t begin=0;begin<pending.size();begin+=batch){
+            check(budget);const size_t n=std::min(batch,pending.size()-begin);
+            auto pack_start=Clock::now();
+            std::vector<uint8_t> b(n*V);std::vector<float> s(n*c.scalar_count),a(n*A);
+            std::vector<double> values(n);
+            for(size_t j=0;j<n;++j){
+                const Input& in=*pending[begin+j];
+                std::copy(in.board.begin(),in.board.end(),b.begin()+j*V);
+                std::copy_n(in.scalars.begin(),c.scalar_count,s.begin()+j*c.scalar_count);
+                std::copy(in.action.begin(),in.action.end(),a.begin()+j*A);
+            }
+            stats.cache_ms+=ms(pack_start);
+            auto infer=Clock::now();
+            if(evaluate(user,b.data(),s.data(),a.data(),static_cast<int>(n),c.scalar_count,values.data()))
+                throw std::runtime_error("inference callback");
+            stats.inference_ms+=ms(infer);stats.evaluated_candidates+=static_cast<int>(n);++stats.predictions;
+            t=Clock::now();
+            for(size_t j=0;j<n;++j){
+                const size_t p=begin+j;const double value=values[j];
+                if(!std::isfinite(value))throw std::runtime_error("nonfinite Q");
+                if(c.qcache)session.q.put(keys[p],value);
+                for(auto i:scatter[p])out[i]=value;
+            }
+            stats.cache_ms+=ms(t);
+        }
+    }
+    void assign(Node& n){
+        auto& q=n.expansion->q;const int count=static_cast<int>(q.size());
+        n.order.resize(count);n.prior.resize(count);
+        if(!count)return;
+        const double best=*std::max_element(q.begin(),q.end());double sum=0;
+        for(int i=0;i<count;++i){n.order[i]=i;sum+=(n.prior[i]=std::exp(std::max(-60.,std::min(0.,(q[i]-best)/c.temperature))));}
+        for(auto& p:n.prior)p/=sum;
+        std::stable_sort(n.order.begin(),n.order.end(),[&](int a,int b){return q[a]>q[b];});
+    }
+    void prepare(const std::vector<Node*>& frontier){
+        std::unordered_set<Node*> seen;
+        std::unordered_map<std::string,std::shared_ptr<Expansion>> waiting;
+        std::vector<std::pair<std::string,std::shared_ptr<Expansion>>> pending;
+        std::vector<Node*> assignable;
+        for(auto* n:frontier){
+            if(n->expansion||!seen.insert(n).second)continue;
+            check();auto t=Clock::now();std::string key;
+            if(c.persistent){
+                key=public_key(n->s,c);
+                if(auto* old=session.expansions.get(key)){n->expansion=*old;++stats.expansion_hits;}
+                else if(auto it=waiting.find(key);it!=waiting.end()){n->expansion=it->second;++stats.expansion_hits;}
+                else ++stats.expansion_misses;
+            }
+            stats.cache_ms+=ms(t);assignable.push_back(n);
+            if(n->expansion)continue;
+            t=Clock::now();n->expansion=expand(n->s,c);
+            stats.candidate_ms+=ms(t);stats.pathless_candidates+=static_cast<int>(n->expansion->actions.size());
+            if(c.persistent)waiting.emplace(key,n->expansion);
+            pending.emplace_back(std::move(key),n->expansion);
+        }
+        if(c.batch>0){
+            std::vector<const Input*> flat;
+            for(auto& p:pending)for(auto& input:p.second->inputs)flat.push_back(&input);
+            std::vector<double> q;predict(flat,q,c.batch);size_t offset=0;
+            for(auto& p:pending){auto& e=*p.second;e.q.assign(q.begin()+offset,q.begin()+offset+e.inputs.size());offset+=e.inputs.size();}
+        }else for(auto& p:pending){
+            std::vector<const Input*> flat;for(auto& x:p.second->inputs)flat.push_back(&x);
+            predict(flat,p.second->q,0);
+        }
+        for(auto& p:pending)if(c.persistent)session.expansions.put(p.first,p.second);
+        for(auto* n:assignable)assign(*n);
+    }
+    Edge& child(Node& n,int i,const Action& a,const uint8_t* witness=nullptr,int len=0){
+        if(auto it=n.children.find(i);it!=n.children.end())return it->second;
+        auto t=Clock::now();State s=n.s;Edge edge;
+        if(!transition(s,c,a,witness,len))edge.reward=-10.;
+        else{
+            edge.reward=std::min(1.,.05*s.sent+.025*s.cancelled)-10.*s.dead;
+            stats.simulation_ms+=ms(t);edge.node=make(std::move(s),n.remaining-1);t=Clock::now();
+        }
+        stats.simulation_ms+=ms(t);++stats.expanded;
+        return n.children.emplace(i,edge).first->second;
+    }
+    int select(const Node& n) const{
+        if(!n.visits)return n.order[0];
+        const int allowed=std::min<int>(n.order.size(),std::max(1.,std::ceil(c.k*std::pow(n.visits+1.,c.alpha))));
+        int best=-1;double top=0;
+        for(int j=0;j<allowed;++j){
+            const int i=n.order[j];int visits=0;double q=n.expansion->q[i]+n.expansion->potential;
+            if(auto it=n.children.find(i);it!=n.children.end()&&(visits=it->second.visits))q=it->second.total/visits;
+            q+=c.exploration*n.prior[i]*std::sqrt(double(n.visits))/(1+visits);
+            if(best<0||q>top){best=i;top=q;}
+        }
+        return best;
+    }
+    void finish(Job& job,double value){
+        for(auto it=job.path.rbegin();it!=job.path.rend();++it){
+            auto& e=it->first->children.at(it->second);
+            value=e.reward+.99*value;++e.visits;e.total+=value;++it->first->visits;
+        }
+        job.result={value,job.placed,job.generated,job.tsd,
+            int(job.node&&!job.node->s.dead&&job.placed==c.depth&&job.node->expansion&&!job.node->expansion->actions.empty())};
+        job.done=true;
+    }
+    Node* advance(Job& job,const Action& root,const uint8_t* witness,int len){
+        check();
+        if(job.done)return nullptr;
+        if(job.started){
+            auto& ex=*job.node->expansion;
+            if(job.placed>=c.depth||ex.actions.empty()){
+                finish(job,ex.q.empty()?-10.:*std::max_element(ex.q.begin(),ex.q.end())+ex.potential);
+                return nullptr;
+            }
+        }
+        Node* parent=job.node;
+        const int i=job.started?select(*parent):job.root;
+        auto& edge=job.started?child(*parent,i,parent->expansion->actions[i]):child(*parent,i,root,witness,len);
+        job.started=true;job.path.emplace_back(parent,i);job.node=edge.node;
+        if(!job.node){finish(job,0.);return nullptr;}
+        ++job.placed;job.generated+=job.node->s.sent+job.node->s.cancelled;
+        job.tsd|=job.node->s.lines==2&&job.node->s.spin==2;
+        if(job.node->s.dead){finish(job,0.);return nullptr;}
+        return job.node;
+    }
+    void coverage_done(){
+        stats.unique_boards=static_cast<int>(boards.size());stats.unique_public_states=static_cast<int>(publics.size());
+        stats.unique_sampled_states=static_cast<int>(sampled.size());
+    }
+};
+} // namespace fullsearch
+
+EXPORT void* tetris_full_session_create() noexcept {
+    try{return new fullsearch::Session();}catch(...){return nullptr;}
+}
+EXPORT void tetris_full_session_destroy(void* p) noexcept {delete static_cast<fullsearch::Session*>(p);}
+// ABI uses flat primitive arrays. Initial occupancy is public; sampled bags
+// are supplied explicitly, never obtained from the live simulator's RNG.
+EXPORT int tetris_full_search(
+    void* session,const fullsearch::Config* config,const uint16_t* rows,
+    const int32_t* initial,const double* clocks,const int32_t* pending,const double* due,int packets,
+    const int32_t* bags,int bag_count,const uint64_t* seeds,
+    const int32_t* actions,const uint8_t* paths,const int32_t* offsets,int root_count,
+    const uint8_t* root_boards,const float* root_scalars,const float* root_actions,
+    fullsearch::Evaluate evaluate,fullsearch::Guard guard,void* user,
+    fullsearch::Stats* stats,int32_t* root_indices,double* root_q,double* scores,fullsearch::Result* results) noexcept {
+    using namespace fullsearch;
+    try{
+        if(!session||!config||!rows||!initial||!clocks||!bags||!seeds||!actions||!paths||!offsets||
+           !root_boards||!root_scalars||!root_actions||!evaluate||!stats||!root_indices||!root_q||!scores||!results)return -1;
+        const Config& c=*config;
+        if(root_count<1||root_count>20000||c.depth<1||c.depth>14||c.root_width<1||c.scenarios<1||
+           c.simulations<1||bag_count<2*c.depth+2||bag_count>BAG||packets<0||
+           c.scalar_count!=(c.version==5?64:c.version==4?52:51)||c.version<3||c.version>5)return -1;
+        *stats=Stats{};
+        Engine e(c,*static_cast<Session*>(session),*stats,evaluate,guard,user);
+        State s;std::copy_n(rows,H,s.rows.begin());
+        s.piece=initial[0];s.hold=initial[1];s.x=initial[2];s.y=initial[3];s.r=initial[4];s.last=initial[5];
+        s.used=initial[6];s.dead=initial[7];s.combo=initial[8];s.b2b=initial[9];
+        std::copy_n(initial+10,Q,s.queue.begin());
+        s.lines=initial[15];s.spin=initial[16];s.attack=initial[17];
+        s.clock=clocks[0];s.rate=clocks[1];s.next_lock=clocks[2];
+        for(int i=0;i<packets;++i)s.pending.push_back({pending[i],due[i]});
+        if(s.piece<0||s.piece>6||s.hold< -1||s.hold>6||s.r<0||s.r>3||s.rate<=0)return -1;
+        for(int x:s.queue)if(x<0||x>6)return -1;
+        for(int i=0;i<c.scenarios*bag_count;++i)if(bags[i]<0||bags[i]>6)return -1;
+        std::vector<Action> ra;std::vector<Input> root_inputs(root_count);std::vector<const Input*> inputs;
+        for(int i=0;i<root_count;++i){
+            const I* a=actions+5*i;
+            if(a[2]<0||a[2]>3||a[3]<0||a[3]>1||a[4]<0||a[4]>2||offsets[i+1]<=offsets[i])return -1;
+            ra.push_back({a[0],a[1],a[2],a[3],a[4]});
+            auto& in=root_inputs[i];
+            std::copy_n(root_boards+i*V,V,in.board.begin());
+            std::copy_n(root_scalars+i*c.scalar_count,c.scalar_count,in.scalars.begin());
+            std::copy_n(root_actions+i*A,A,in.action.begin());
+            inputs.push_back(&in);
+        }
+        std::vector<double> q;e.predict(inputs,q,0,false);std::copy(q.begin(),q.end(),root_q);
+        std::vector<int> order(root_count);
+        for(int i=0;i<root_count;++i)order[i]=i;
+        std::stable_sort(order.begin(),order.end(),[&](int a,int b){return q[a]>q[b];});
+        stats->baseline=stats->selected=order[0];
+        std::unordered_set<std::string> unique;
+        std::vector<int> roots;
+        for(int i:order){
+            const auto a=ra[i];const int piece=a.hold?(s.hold==-1?s.queue[0]:s.hold):s.piece;
+            if(c.root_dedup&&!unique.insert(landing(c,a,piece)).second){++stats->root_duplicates;continue;}
+            roots.push_back(i);if(static_cast<int>(roots.size())>=c.root_width)break;
+        }
+        stats->root_count=static_cast<int>(roots.size());std::copy(roots.begin(),roots.end(),root_indices);
+        // Hidden cells were already removed by the public adapter.
+        std::vector<Node*> trees;const size_t jobs_count=roots.size()*c.scenarios;
+        for(int root:roots)for(int j=0;j<c.scenarios;++j){
+            (void)root;State state=s;
+            std::copy_n(bags+j*bag_count,bag_count,state.bag.begin());
+            state.bag_count=bag_count;state.rng=seeds[j];
+            trees.push_back(e.make(std::move(state),c.depth,true));
+        }
+        try{
+            for(int round=0;round<c.simulations;++round){
+                std::vector<Job> jobs(jobs_count);size_t n=0;
+                for(int root:roots)for(int j=0;j<c.scenarios;++j){
+                    jobs[n].node=trees[n];jobs[n].root=root;jobs[n].scenario=j;++n;
+                }
+                if(c.batch>0){
+                    while(true){
+                        bool active=false;std::vector<Node*> frontier;
+                        for(auto& job:jobs)if(!job.done){
+                            active=true;const int i=job.root;
+                            if(auto* next=e.advance(job,ra[i],paths+offsets[i],offsets[i+1]-offsets[i]))frontier.push_back(next);
+                        }
+                        if(!active)break;e.prepare(frontier);
+                    }
+                }else for(auto& job:jobs)while(!job.done){
+                    const int i=job.root;
+                    if(auto* next=e.advance(job,ra[i],paths+offsets[i],offsets[i+1]-offsets[i]))e.prepare({next});
+                }
+                for(size_t i=0;i<jobs_count;++i)results[round*jobs_count+i]=jobs[i].result;
+                ++stats->complete;
+            }
+        }catch(const Stopped&){}
+        if(stats->complete){
+            double best=-std::numeric_limits<double>::infinity();
+            for(size_t i=0;i<roots.size();++i){
+                double score=0;
+                for(int j=0;j<c.scenarios;++j){
+                    double value=c.backup_mean?0:-std::numeric_limits<double>::infinity();
+                    for(int r=0;r<stats->complete;++r){
+                        const double v=results[r*jobs_count+i*c.scenarios+j].value;
+                        value=c.backup_mean?value+v:std::max(value,v);
+                    }
+                    score+=c.backup_mean?value/stats->complete:value;
+                }
+                scores[i]=score/c.scenarios;if(scores[i]>best){best=scores[i];stats->selected=roots[i];}
+            }
+        }
+        e.coverage_done();return 0;
+    }catch(...){return -2;}
+}
