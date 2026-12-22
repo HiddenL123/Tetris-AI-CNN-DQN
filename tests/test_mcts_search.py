@@ -17,6 +17,8 @@ class Evaluator:
 
 class MCTSTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(native_search.configure_v13,native_search._v13_features)
+        native_search.configure_v13(())
         # Historical fixed-work report checks use the V1.1 policy.
         self.addCleanup(native_search.configure_v12,native_search._v12_features,native_search.mcts_precision())
         native_search.configure_v12((), 'fp32')

@@ -16,6 +16,7 @@ import numpy as np
 from .bag_search import blind_states, sampled_board
 from . import native_search
 from .multiplayer import VersusBoard
+from .search_cache import BoundedCache, candidate_key, expansion_key, graph_key, model_stamp
 
 GAMMA=.99
 
@@ -49,6 +50,7 @@ class Node:
     potential: float=0.
     visits: int=0
     children: dict=field(default_factory=dict)
+    remaining: object=None
 
 
 class Deadline(Exception):
@@ -65,16 +67,20 @@ class Search:
         if self.precision=='fp16' and str(device).split(':')[0]!='cuda':
             raise ValueError('FP16 MCTS inference requires a CUDA device')
         self.batch_size=batch_size;self.cache=cache;self.guard=guard;self.allow_soft_drop=allow_soft_drop
+        self.sample_cache=cache.samples if cache is not None and native_search.v13_enabled('qcache') else None
+        self.expansion_cache=cache.expansions if cache is not None and native_search.v13_enabled('persistent') else None
+        self.graph={} if native_search.v13_enabled('graph') else None
         self.timings=dict(candidate_ms=0.,inference_ms=0.,simulation_ms=0.,cache_hits=0,evaluated_candidates=0,
-                          cache_ms=0.,pathless_candidates=0,root_duplicates=0)
+                          cache_ms=0.,pathless_candidates=0,root_duplicates=0,
+                          sample_hits=0,sample_misses=0,frontier_duplicates=0,
+                          graph_hits=0,graph_nodes=0,expansion_hits=0,expansion_misses=0)
 
     def check(self):
         if self.guard is not None:self.guard()
         if self.deadline is not None and time.perf_counter()>=self.deadline:raise Deadline
 
-    def predict(self,entries):
+    def _predict_states(self,states):
         self.check()
-        states=blind_states([v[0] for _,v in entries])
         started=time.perf_counter()
         if self.precision=='fp16':
             import torch
@@ -86,8 +92,61 @@ class Search:
         self.timings['inference_ms']+=(time.perf_counter()-started)*1000.
         self.timings['evaluated_candidates']+=len(states)
         self.predictions+=1
-        if len(q)!=len(entries) or not np.isfinite(q).all():raise FloatingPointError('Invalid MCTS Q-values')
+        if len(q)!=len(states) or not np.isfinite(q).all():raise FloatingPointError('Invalid MCTS Q-values')
         return q
+
+    def predict(self,entries,*,limit=0):
+        self.check()
+        states=blind_states([v[0] for _,v in entries])
+        if self.sample_cache is None:
+            if limit:
+                return np.concatenate([self._predict_states(states[i:i+limit]) for i in range(0,len(states),limit)])
+            return self._predict_states(states)
+        # Gather misses over the entire frontier BEFORE splitting into GPU
+        # batches. One Q per exact input; scatter to the original ordering.
+        start=time.perf_counter()
+        result=np.empty(len(states),dtype=float)
+        misses={};pending=[];keys=[]
+        for i,state in enumerate(states):
+            key=candidate_key(state)
+            value=self.sample_cache.get(key)
+            if value is not None:
+                result[i]=value;self.timings['sample_hits']+=1
+            elif key in misses:
+                misses[key].append(i);self.timings['frontier_duplicates']+=1
+            else:
+                misses[key]=[i];pending.append(state);keys.append(key)
+        self.timings['sample_misses']+=len(pending)
+        self.timings['cache_ms']+=(time.perf_counter()-start)*1000.
+        size=limit or max(1,len(pending))
+        for offset in range(0,len(pending),size):
+            q=self._predict_states(pending[offset:offset+size])
+            start=time.perf_counter()
+            for key,value in zip(keys[offset:offset+size],q):
+                self.sample_cache.put(key,float(value))
+                result[misses[key]]=value
+            self.timings['cache_ms']+=(time.perf_counter()-start)*1000.
+        return result
+
+    @staticmethod
+    def standard(board):
+        return type(board) is VersusBoard and not hasattr(board,'garbage_origin') and 'KICKS' not in board.__dict__
+
+    def intern(self,board,rng,remaining):
+        if self.graph is None or not self.standard(board):
+            return Node(board,rng,remaining=remaining)
+        started=time.perf_counter()
+        key=graph_key(board,rng,remaining,self.allow_soft_drop)
+        existing=self.graph.get(key) if key is not None else None
+        if existing is not None:
+            self.timings['graph_hits']+=1
+            self.timings['cache_ms']+=(time.perf_counter()-started)*1000.
+            return existing
+        node=Node(board,rng,remaining=remaining)
+        if key is not None and len(self.graph)<8192:
+            self.graph[key]=node;self.timings['graph_nodes']+=1
+        self.timings['cache_ms']+=(time.perf_counter()-started)*1000.
+        return node
 
     def prepare(self,node):
         self.prepare_many([node])
@@ -95,9 +154,27 @@ class Search:
     def prepare_many(self,nodes):
         """Evaluate independent frontier nodes together; preserve each ordering."""
         pending=[]; seen=set(); waiting_by_key={}; duplicates=[]
+        waiting_public={};public_duplicates=[]
         for node in nodes:
             if node.entries is not None or id(node) in seen:continue
             seen.add(id(node));self.check()
+            public=None
+            if self.expansion_cache is not None and self.standard(node.board):
+                started=time.perf_counter()
+                public=expansion_key(node.board,self.allow_soft_drop)
+                saved=self.expansion_cache.get(public)
+                self.timings['cache_ms']+=(time.perf_counter()-started)*1000.
+                if saved is not None:
+                    node.entries,q=saved
+                    if len(node.entries):self.assign(node,q)
+                    self.timings['expansion_hits']+=1
+                    continue
+                if public in waiting_public:
+                    public_duplicates.append((node,waiting_public[public]))
+                    self.timings['expansion_hits']+=1
+                    continue
+                waiting_public[public]=node
+                self.timings['expansion_misses']+=1
             started=time.perf_counter()
             options=dict(allow_soft_drop=self.allow_soft_drop)
             if self.fast and type(node.board) is VersusBoard and (
@@ -106,9 +183,11 @@ class Search:
             node.entries=list(node.board.get_next_states(**options).items())
             self.timings['pathless_candidates']+=sum(v[1] is None for _,v in node.entries)
             self.timings['candidate_ms']+=(time.perf_counter()-started)*1000.
-            if not node.entries:continue
+            if not node.entries:
+                if public is not None:self.expansion_cache.put(public,(node.entries,None))
+                continue
             key=None
-            if self.cache is not None:
+            if self.cache is not None and self.sample_cache is None:
                 # Complete ordered masked candidate input, not just the board.
                 cache_start=time.perf_counter()
                 key=(self.precision,)+tuple(np.asarray(part,dtype=np.float32).tobytes()
@@ -118,27 +197,34 @@ class Search:
                 if cached is not None:
                     self.timings['cache_hits']+=1
                     self.assign(node,cached)
+                    if public is not None:self.expansion_cache.put(public,(node.entries,node.q.copy()))
                     continue
                 if self.fast and key in waiting_by_key:
-                    duplicates.append((node,waiting_by_key[key]))
+                    duplicates.append((node,waiting_by_key[key],public))
                     self.timings['cache_hits']+=1
                     continue
                 waiting_by_key[key]=node
-            pending.append((node,key))
-        if not pending:return
-        if self.batch_size:
-            flat=[e for node,_ in pending for e in node.entries]
-            values=np.concatenate([self.predict(flat[i:i+self.batch_size]) for i in range(0,len(flat),self.batch_size)])
+            pending.append((node,key,public))
+        if pending and self.batch_size:
+            flat=[e for node,_,_ in pending for e in node.entries]
+            values=self.predict(flat,limit=self.batch_size)
             offset=0
-            for node,key in pending:
+            for node,key,public in pending:
                 q=values[offset:offset+len(node.entries)];offset+=len(q)
                 self.assign(node,q)
-                if self.cache is not None:self.cache.put(key,q)
+                if key is not None:self.cache.put(key,q)
+                if public is not None:self.expansion_cache.put(public,(node.entries,node.q.copy()))
         else:
-            for node,key in pending:
+            for node,key,public in pending:
                 q=self.predict(node.entries);self.assign(node,q)
-                if self.cache is not None:self.cache.put(key,q)
-        for node,source in duplicates:self.assign(node,source.q)
+                if key is not None:self.cache.put(key,q)
+                if public is not None:self.expansion_cache.put(public,(node.entries,node.q.copy()))
+        for node,source,public in duplicates:
+            self.assign(node,source.q)
+            if public is not None:self.expansion_cache.put(public,(node.entries,node.q.copy()))
+        for node,source in public_duplicates:
+            node.entries=source.entries
+            if len(node.entries):self.assign(node,source.q)
 
     def assign(self,node,q):
         node.q=q
@@ -188,7 +274,8 @@ class Search:
         if board.observation_version==5:board.next_lock_clock=board.clock+1/board.placement_rate
         reward=min(1.,.05*board.last_sent+.025*board.last_cancelled)-10*board.game_over
         self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
-        edge=Edge(Node(board,state),float(reward))
+        remaining=None if node.remaining is None else node.remaining-1
+        edge=Edge(self.intern(board,state,remaining),float(reward))
         node.children[i]=edge;self.expanded+=1
         return edge
 
@@ -257,6 +344,15 @@ class EvaluationCache:
     def __init__(self,capacity=128):
         if capacity<1:raise ValueError('Positive cache capacity required')
         self.capacity=capacity;self.data=OrderedDict()
+        self.samples=BoundedCache(32768)
+        self.expansions=BoundedCache(capacity)
+        self.stamp=None;self.model=None
+    def bind(self,model,device):
+        config=repr(native_search.engine_config())
+        stamp=model_stamp(model,device,native_search.mcts_precision(),config)
+        if stamp is None or self.model is not model or stamp!=self.stamp or getattr(model,'training',False):
+            self.clear()
+        self.stamp=stamp;self.model=model
     def get(self,key):
         if key in self.data:
             self.data.move_to_end(key)
@@ -264,7 +360,8 @@ class EvaluationCache:
     def put(self,key,value):
         self.data[key]=np.array(value,copy=True);self.data.move_to_end(key)
         while len(self.data)>self.capacity:self.data.popitem(last=False)
-    def clear(self):self.data.clear()
+    def clear(self):
+        self.data.clear();self.samples.clear();self.expansions.clear();self.stamp=None;self.model=None
 
 
 def distinct_roots(board,entries,q,count):
@@ -308,6 +405,8 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     geometry_before=native_search.geometry_cache_info()
     # Always obtain a legal greedy fallback, even when the budget is tiny.
     if cache is None and native_search.fast_engine():cache=EvaluationCache(128)
+    if cache is not None and any(native_search.v13_enabled(f) for f in native_search.V13_FEATURES):
+        cache.bind(model,device)
     search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None,batch_size,cache,guard,allow_soft_drop)
     q=search.predict(entries);baseline=int(q.argmax())
     roots,search.timings['root_duplicates']=distinct_roots(board,entries,q,root_width)
@@ -320,7 +419,7 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
             sim=sampled_board(board,tracker,2*(depth+2)+7,seed+s)
             state=((seed+s+90000)&((1<<64)-1) if search.fast else random.Random(seed+s+90000).getstate())
             for i in roots:
-                trees[i,s]=Node(sim,state)
+                trees[i,s]=Node(sim,state,remaining=depth)
                 results[i,s]=[]
         for _ in range(simulations):
             round_results=search.round(trees,roots,scenarios,entries,depth)

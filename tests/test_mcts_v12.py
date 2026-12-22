@@ -28,6 +28,8 @@ def group(board,action):
 
 class V12Tests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(native.configure_v13,native._v13_features)
+        native.configure_v13(())
         for name in ('_mode','_engine','_movegen','_exact_kernels'):
             self.addCleanup(setattr,native,name,getattr(native,name))
         self.addCleanup(native.configure_v12,native._v12_features,native.mcts_precision())

@@ -10,7 +10,7 @@ import torch
 
 from tetris_ai import native_search as native
 from tetris_ai.bag_search import PublicBagTracker, blind_states
-from tetris_ai.mcts_search import choose
+from tetris_ai.mcts_search import choose, EvaluationCache
 from tetris_ai.model import load_multiplayer_weights
 from tetris_ai.multiplayer import BattleMatch
 from tetris_ai.rules import PROFILES
@@ -24,14 +24,28 @@ ARMS={
     'v12':(native.V12_FEATURES, 'fp32'),
     'fp16':(native.V12_FEATURES, 'fp16'),
 }
+V13_ARMS={
+    'qcache':('qcache',),
+    'graph':('graph',),
+    'persistent':('persistent',),
+    'v13':native.V13_FEATURES,
+    'v13-no-graph':('qcache','persistent'),
+}
 TIMES=('candidate_ms','inference_ms','simulation_ms','cache_ms')
 COUNTS=('evaluated_candidates','expanded','predictions','cache_hits','root_duplicates',
-        'pathless_candidates','geometry_cache_hits','geometry_cache_misses','completed_rollouts')
+        'pathless_candidates','geometry_cache_hits','geometry_cache_misses','completed_rollouts',
+        'sample_hits','sample_misses','frontier_duplicates','graph_hits','graph_nodes',
+        'expansion_hits','expansion_misses')
 
 
 def select_arm(name):
-    features,precision=ARMS[name]
-    native.configure_v12(features,precision)
+    if name in V13_ARMS:
+        native.configure_v12(native.V12_FEATURES,'fp32')
+        native.configure_v13(V13_ARMS[name])
+    else:
+        features,precision=ARMS[name]
+        native.configure_v12(features,precision)
+        native.configure_v13(())
     native.clear_move_cache();native.clear_geometry_cache()
 
 
@@ -43,8 +57,8 @@ def equivalent(board,a,b):
     return key(a)==key(b)
 
 
-def report(rows,arms):
-    baseline=[r['arms']['v11'] for r in rows]
+def report(rows,arms,baseline_name='v11'):
+    baseline=[r['arms'][baseline_name] for r in rows]
     base=statistics.mean(r['total_ms'] for r in baseline)
     result={}
     for arm in arms:
@@ -60,15 +74,19 @@ def report(rows,arms):
     return result
 
 
-def main():
+def main(version=12):
+    baseline_name='v12' if version==13 else 'v11'
+    choices=['v12',*V13_ARMS] if version==13 else list(ARMS)
+    defaults=['v12','v13','v13-no-graph'] if version==13 else ['v11','v12','fp16']
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model',default='best_models/opens_recovery_20000/model.pth')
-    p.add_argument('--output',type=Path,default=Path('logs/mcts-v12-benchmark.json'))
+    p.add_argument('--output',type=Path,default=Path(f'logs/mcts-v{version}-benchmark.json'))
     p.add_argument('--device',choices=['cpu','cuda'],default='cuda')
     p.add_argument('--positions',type=int,default=20)
     p.add_argument('--seed',type=int,default=76865)
     p.add_argument('--profile',choices=list(PROFILES),default='balanced')
-    p.add_argument('--arms',nargs='+',choices=list(ARMS),default=['v11','v12','fp16'])
+    p.add_argument('--arms',nargs='+',choices=choices,default=defaults)
+    p.add_argument('--session',action='store_true',help='Keep each persistent arm cache across observed placements; otherwise reset every position')
     p.add_argument('--depth',type=int,default=7)
     p.add_argument('--root-width',type=int,default=4)
     p.add_argument('--scenarios',type=int,default=2)
@@ -78,7 +96,7 @@ def main():
     a=p.parse_args()
     if a.output.exists() or min(a.positions,a.depth,a.root_width,a.scenarios,a.simulations,a.threads)<1 or a.depth>14 or a.batch_size<0:
         p.error('Invalid counts or output already exists')
-    if len(a.arms)!=len(set(a.arms)) or 'v11' not in a.arms:p.error('Unique arms including v11 required')
+    if len(a.arms)!=len(set(a.arms)) or baseline_name not in a.arms:p.error(f'Unique arms including {baseline_name} required')
     if a.device!='cuda' and 'fp16' in a.arms:p.error('FP16 arm requires CUDA')
     native.set_backend('native');native.set_engine('fast')
     torch.set_num_threads(a.threads)
@@ -92,8 +110,14 @@ def main():
                         observation_version=model.observation_version,recovery_weight=model.recovery_weight)
         return env,PublicBagTracker(env.player.current_piece,env.player.queue)
     env,tracker=new_match(a.seed)
+    session_caches={}
+    def arm_cache(arm):
+        if a.session and 'persistent' in V13_ARMS.get(arm,()):
+            if arm not in session_caches:session_caches[arm]=EvaluationCache(128)
+            return session_caches[arm]
+        return None
     rows=[]
-    result=dict(complete=False,protocol={**vars(a),'output':str(a.output),'cache_policy':'clear per arm/position; share within search'},
+    result=dict(complete=False,protocol={**vars(a),'output':str(a.output),'cache_policy':'per-arm frozen session' if a.session else 'clear per arm/position; share within search','baseline':baseline_name},
                 engine=native.engine_config(),positions=rows)
     # Warm each precision with a complete unmeasured search. All measured
     # arms start with empty placement/geometry caches and identical live states.
@@ -104,7 +128,8 @@ def main():
                 entries=list(env.get_next_states().items())
                 choose(env.player,entries,model,tracker,a.device,seed=a.seed,**opts)
             for i in range(a.positions):
-                if env.outcome is not None:env,tracker=new_match(a.seed+i+1)
+                if env.outcome is not None:
+                    env,tracker=new_match(a.seed+i+1);session_caches.clear()
                 arms={};actions={}
                 # Rotate order to mitigate GPU warm-up and thermal bias.
                 order=a.arms[i%len(a.arms):]+a.arms[:i%len(a.arms)]
@@ -114,7 +139,7 @@ def main():
                     start=time.perf_counter()
                     entries=list(env.get_next_states().items())
                     root_ms=(time.perf_counter()-start)*1000
-                    index,info=choose(env.player,entries,model,tracker,a.device,seed=a.seed*100+i,**opts)
+                    index,info=choose(env.player,entries,model,tracker,a.device,seed=a.seed*100+i,cache=arm_cache(arm),**opts)
                     if a.device=='cuda':torch.cuda.synchronize()
                     total=(time.perf_counter()-start)*1000
                     action,(_,seq)=entries[index]
@@ -123,15 +148,15 @@ def main():
                         other_ms=max(0.,total-root_ms-sum(info[k] for k in TIMES)),
                         selected=str(action),selected_q=info['selected_q'],roots=info['roots'],scores=info['scores'],
                         root_candidates=len(entries),**{k:info[k] for k in (*TIMES,*COUNTS)})
-                reference,sequence=actions['v11']
+                reference,sequence=actions[baseline_name]
                 for arm in a.arms:
                     action=actions[arm][0]
                     arms[arm].update(same_action=action==reference,equivalent_action=equivalent(env.player,action,reference))
                 rows.append(dict(position=i,arms=arms))
-                result['summary']=report(rows,a.arms)
+                result['summary']=report(rows,a.arms,baseline_name)
                 atomic_json(a.output,result)
                 print(f"Position {i+1}/{a.positions}: "+' | '.join(f"{arm} {arms[arm]['total_ms']:.1f} ms" for arm in a.arms),flush=True)
-                select_arm('v11')
+                select_arm(baseline_name)
                 draws=1+int(reference[2] and env.player.held_piece==-1)
                 _,done=env.step(reference,sequence,mode='realistic')
                 if not done:tracker.advance(env.player.queue,draws)
@@ -139,6 +164,7 @@ def main():
         print(json.dumps(result['summary'],indent=2),flush=True)
     finally:
         native.configure_v12(native.V12_FEATURES,'fp32')
+        native.configure_v13(native.V13_FEATURES)
         native.clear_move_cache();native.clear_geometry_cache()
         atomic_json(a.output,result)
 

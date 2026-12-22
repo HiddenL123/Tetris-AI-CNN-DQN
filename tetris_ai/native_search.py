@@ -50,6 +50,25 @@ def mcts_precision():
     return _mcts_precision
 
 
+V13_FEATURES=frozenset(('qcache','graph','persistent'))
+_raw_v13=os.environ.get('TETRIS_MCTS_V13','all')
+_v13_features=(V13_FEATURES if _raw_v13=='all' else
+               frozenset() if _raw_v13 in ('0','off','none') else frozenset(_raw_v13.split(',')))
+if not _v13_features<=V13_FEATURES:
+    raise ValueError('Invalid V1.3 feature list')
+
+
+def configure_v13(features):
+    global _v13_features
+    selected=frozenset(features)
+    if not selected<=V13_FEATURES:raise ValueError('Unknown V1.3 feature')
+    _v13_features=selected
+
+
+def v13_enabled(feature):
+    return feature in _v13_features and fast_engine()
+
+
 def library_path():
     digest = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
     suffix = '.dll' if sys.platform == 'win32' else ('.dylib' if sys.platform == 'darwin' else '.so')
@@ -138,6 +157,7 @@ def engine_config():
                 abi=5 if actual=='native' else None,
                 v12_features=sorted(_v12_features) if fast_engine() else [],
                 mcts_precision=_mcts_precision,
+                v13_features=sorted(_v13_features) if fast_engine() else [],
                 native_library=library_path().name if actual=='native' else None)
 
 

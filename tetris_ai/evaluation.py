@@ -71,10 +71,16 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                         planning_calls = planning_changes = planning_expanded = 0
                         decision_ms=[]; tsd=tst=tetris=0; rollout_rounds=0
                         search_profile={k:0. for k in ('candidate_ms','inference_ms','simulation_ms','cache_ms','cache_hits','evaluated_candidates','predictions',
-                                             'pathless_candidates','root_duplicates','geometry_cache_hits','geometry_cache_misses')}
+                                             'pathless_candidates','root_duplicates','geometry_cache_hits','geometry_cache_misses',
+                                             'sample_hits','sample_misses','frontier_duplicates','graph_hits','graph_nodes','expansion_hits','expansion_misses')}
+                        session_cache=None
                         if planner is not None:
                             from .bag_search import PublicBagTracker, choose
                             tracker=PublicBagTracker(env.player.current_piece,env.player.queue)
+                            from . import native_search
+                            if planner.get('method')=='mcts' and native_search.v13_enabled('persistent'):
+                                from .mcts_search import EvaluationCache
+                                session_cache=EvaluationCache(128)
                         while not done:
                             decision_start=time.perf_counter() if measure_search else None
                             entries = list(env.get_next_states().items())
@@ -88,7 +94,7 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                                 chosen_q=values[index]
                             else:
                                 index, info=choose(env.player,entries,model,tracker,device,
-                                                   seed=123000+env.pieces*100,**planner)
+                                                   seed=123000+env.pieces*100,cache=session_cache,**planner)
                                 chosen_q=info['selected_q']
                                 planning_calls+=1
                                 planning_changes+=int(index!=info['baseline'])
