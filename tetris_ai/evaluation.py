@@ -70,7 +70,8 @@ def evaluate_model(model, episodes=20, seed=1000, max_pieces=1000, render=False,
                         opening_q = None
                         planning_calls = planning_changes = planning_expanded = 0
                         decision_ms=[]; tsd=tst=tetris=0; rollout_rounds=0
-                        search_profile={k:0. for k in ('candidate_ms','inference_ms','simulation_ms','cache_hits','evaluated_candidates','predictions')}
+                        search_profile={k:0. for k in ('candidate_ms','inference_ms','simulation_ms','cache_ms','cache_hits','evaluated_candidates','predictions',
+                                             'pathless_candidates','root_duplicates','geometry_cache_hits','geometry_cache_misses')}
                         if planner is not None:
                             from .bag_search import PublicBagTracker, choose
                             tracker=PublicBagTracker(env.player.current_piece,env.player.queue)

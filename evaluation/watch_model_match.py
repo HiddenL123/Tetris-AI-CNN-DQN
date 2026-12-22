@@ -305,7 +305,11 @@ class ViewerMCTS:
         action=entries[i][0]
         self.draws=1+int(action[2] and board.held_piece==-1)
         self.moves+=1
-        print(f'MCTS placement {self.moves}: {report["completed_rollouts"]} rollouts, {report["elapsed_ms"]:.1f} ms',flush=True)
+        print(f'MCTS placement {self.moves}: {report["completed_rollouts"]} rollouts, {report["elapsed_ms"]:.1f} ms'
+              f' | candidates {report["candidate_ms"]:.1f} | inference {report["inference_ms"]:.1f}'
+              f' | sim {report["simulation_ms"]:.1f} | cache {report["cache_ms"]:.1f}'
+              f' | evals {report["evaluated_candidates"]} | pathless {report["pathless_candidates"]}'
+              f' | geometry hits {report["geometry_cache_hits"]}',flush=True)
         return action
 
 
@@ -314,6 +318,7 @@ def main(args):
         raise ValueError("max-pieces and threads must be positive; delay-ms cannot be negative")
 
     if getattr(args,'engine',None) is not None:native_search.set_engine(args.engine)
+    native_search.configure_v12(precision=getattr(args,'mcts_precision',None))
     if getattr(args,'engine',None)=='fast':native_search.set_backend('native')
     print('ENGINE',native_search.engine_config(),flush=True)
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -441,6 +446,7 @@ if __name__ == "__main__":
     parser.add_argument("--first-name", help="Display name for the first model")
     parser.add_argument("--second-name", help="Display name for the second model")
     parser.add_argument("--engine",choices=("fast","reference"))
+    parser.add_argument("--mcts-precision",choices=("fp32","fp16"),help="FP16 uses CUDA autocast; default FP32")
     parser.add_argument("--first-search",choices=("greedy","mcts"),default="greedy")
     parser.add_argument("--second-search",choices=("greedy","mcts"),default="greedy")
     parser.add_argument("--search-depth",type=int,choices=range(1,15),default=7)
