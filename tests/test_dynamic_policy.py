@@ -93,6 +93,76 @@ class ModelTests(unittest.TestCase):
             torch.testing.assert_close(v2,v.detach())
 
 
+class ResidualModelTests(unittest.TestCase):
+    def test_residual_transfer_ragged_and_roundtrip(self):
+        from tetris_ai.residual_policy import ResidualPolicyValue, RESIDUAL_ARCH
+        torch.set_num_threads(1)
+        source=PrunedCombinedCNN(width=8,compression=2,encoding='onehot',
+            cross_attention=False,self_attention=False,base_projection=16,
+            base_value_hidden=8,base_action_hidden=8,delta_hidden=8,row_channels=2,column_channels=2)
+        model=ResidualPolicyValue(source).eval()
+        self.assertFalse(hasattr(model,'base'))
+        self.assertEqual(len(model.delta.blocks)+len(model.extension),5)
+        self.assertTrue(torch.equal(model.delta.stem.weight,source.delta.stem.weight))
+        self.assertTrue(torch.equal(model.delta.blocks[2].c2.weight,source.delta.blocks[2].c2.weight))
+        self.assertTrue(torch.count_nonzero(model.extension[0].c2.weight)==0)
+        self.assertTrue(torch.count_nonzero(model.preview_attention.out_proj.weight)==0)
+        b,s,a=fixture()
+        first=encode_position(b,s,a)
+        second=encode_position(b,s,a[:1])
+        packed,lengths=pack_batch([first,second],'cpu')
+        logits,values=model(*packed)
+        self.assertEqual(lengths,[3,1])
+        self.assertEqual(tuple(logits.shape),(4,))
+        self.assertEqual(tuple(values.shape),(2,))
+        self.assertTrue(torch.isfinite(logits).all() and torch.isfinite(values).all())
+        single,_=pack_batch([first],'cpu')
+        expected,sv=model(*single)
+        torch.testing.assert_close(logits[:3],expected,rtol=1e-4,atol=1e-5)
+        torch.testing.assert_close(values[:1],sv,rtol=1e-4,atol=1e-5)
+        reverse,_=pack_batch([encode_position(b,s,list(reversed(a)))],'cpu')
+        rl,rv=model(*reverse)
+        torch.testing.assert_close(rl,expected.flip(0))
+        torch.testing.assert_close(rv,sv)
+        # An empty action list can still be evaluated for the state value.
+        empty,_=pack_batch([encode_position(b,s,[])],'cpu')
+        el,ev=model(*empty)
+        self.assertEqual(el.numel(),0);torch.testing.assert_close(ev,sv)
+        loss=logits.square().mean()+values.square().mean()
+        loss.backward()
+        self.assertIsNotNone(model.delta.stem.weight.grad)
+        self.assertIsNotNone(model.policy[0].weight.grad)
+        self.assertIsNotNone(model.shape_encoder[0].weight.grad)
+        self.assertIsNotNone(model.preview_attention.out_proj.weight.grad)
+        self.assertIsNotNone(model.extension[0].c2.weight.grad)
+        inherited={id(p) for p in model.backbone_parameters()}
+        self.assertIn(id(model.delta.stem.weight),inherited)
+        self.assertNotIn(id(model.shape_encoder[0].weight),inherited)
+        self.assertNotIn(id(model.extension[0].c2.weight),inherited)
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'model.pth'
+            save_model(p,model,{'test':True})
+            loaded=load_model(p)
+            self.assertEqual(loaded.architecture,RESIDUAL_ARCH)
+            with torch.no_grad():l2,v2=loaded(*packed)
+            torch.testing.assert_close(l2,logits.detach())
+            torch.testing.assert_close(v2,values.detach())
+
+    def test_geometry_features_exact_line_count(self):
+        from tetris_ai.residual_policy import ResidualPolicyValue
+        # Horizontal I completes row 21 with four missing cells.
+        board=torch.zeros(2,1,22,10)
+        board[0,0,21,4:]=1
+        board[1,0,18:22,1:]=1
+        cells=torch.tensor([[210,211,212,213],[180,190,200,210]])
+        owner=torch.tensor([0,1])
+        feat=ResidualPolicyValue.geometry_features(board,cells,owner)
+        torch.testing.assert_close(feat[:,0],torch.tensor([.25,1.]))
+        torch.testing.assert_close(feat[:,1],torch.ones(2))
+        torch.testing.assert_close(feat[:,2],torch.tensor([1.,.25]))
+        self.assertTrue(torch.isfinite(feat).all())
+
+
 class NativeCoverageTests(unittest.TestCase):
     def test_legal_sets_and_executable_paths(self):
         for name in ('_mode','_engine','_movegen','_exact_kernels'):

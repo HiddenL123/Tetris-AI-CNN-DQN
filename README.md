@@ -423,3 +423,5 @@ Direct search supervision from the frozen native MCTS champion, reusable public-
 ### V2 preliminary dynamic policy/value network
 
 Reflection-canonical pre-move state encoding, native legal move list, one shared CNN evaluation per state, transplanted champion trunks and separate policy/value heads. Bootstrap from V1.4's teacher bank; see [V2 protocol](docs/dynamic_policy_v2.md). Experimental separate loader; policy-guided native MCTS and self-play are later work.
+
+The single-residual V2 variant is available via `--variant residual-transfer` or `--variant residual-scratch` in `curriculum.distillation.run_dynamic_policy train`. The original combined bootstrap remains `--variant combined`.

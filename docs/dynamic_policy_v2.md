@@ -93,3 +93,63 @@ graph rerooting and self-play with visit targets are next integration
 steps. Do not feed V2 policy logits to the old Q planner. No Windows
 build/training or repository unittest run was performed by this
 source edit; run local tests before committing to longer training.
+
+## Single-residual V2 variants
+
+The original combined policy/value model remains the reference.
+The new `dynamic_residual_policy_value_v2` model removes the classic
+branch entirely. It retains the residual source's stem, three FiLM
+blocks, one-hot projection, context and visible readout; expands
+the spatial trunk to all 22 rows; adds two identity-initialized
+FiLM residual blocks (dilations 1 and 2); and adds a shape encoder
+and ordered preview self-attention. The piece-mask adapter and
+attention output start at zero so the inherited context is not
+abruptly replaced. Shape embeddings are computed for the 28 standard
+piece/rotation combinations once per forward. They augment IDs, not
+replace them. Four cell features, rotated shape embedding, immediate
+completed rows, row fill and contact fractions inform the shared
+action MLP. All these geometry features are vectorized, without
+constructing a dense post-placement board per candidate. Exact
+post-clear holes, garbage cancellation/attack and more elaborate
+deterministic descriptors are deferred rather than approximate
+engine rules in the policy head. Reflection, public input semantics,
+legal witnesses, ragged batching, FP32 and training targets are the
+same across the variants.
+
+- `combined`: original two-backbone transfer reference (default
+  for compatibility with existing commands/checkpoints).
+- `residual-transfer`: the new single backbone with pretrained
+  compatible residual weights, 500 frozen inherited updates, then
+  inherited LR 1e-6; newly initialized layers LR 1e-4 throughout.
+- `residual-scratch`: identical single residual architecture, no
+  inherited weights; all parameters use head LR 1e-4 from step one.
+  The scratch and transfer variants have identical newly initialized
+  layer weights at a fixed seed. This is a comparison of practical
+  bootstrap schedules, NOT a pure causal comparison of initialization
+  alone (learning rates and freezing differ).
+
+Same source bank, split, sampling seed, 2000 updates, batch 32,
+objective, target temperatures, reflection and evaluation controls.
+The runner prints actual parameter totals and inherited count.
+Both residual variants have the same checkpoint architecture tag;
+provenance identifies the variant. The existing V2 loader,
+benchmark, and greedy pilot support both; V1 DQN remains unchanged.
+
+```powershell
+git pull Github-DQN-CNN capture-inference-benchmark
+python -B -m unittest discover -s tests -p "test_dynamic_policy.py" -v
+python -u -B -m curriculum.distillation.run_dynamic_policy train --variant residual-transfer --updates 8 --warmup 4 --batch 4 --report-every 4 --output logs/v2-residual-smoke
+python -u -B -m curriculum.distillation.run_dynamic_policy train --variant residual-transfer --output logs/v2-residual-transfer
+python -u -B -m curriculum.distillation.run_dynamic_policy train --variant residual-scratch --output logs/v2-residual-scratch
+python -u -B -m curriculum.distillation.run_dynamic_policy train --variant combined --output logs/v2-combined-reference
+```
+
+If the combined reference has already been trained on the identical
+protocol, reuse its results instead of repeating it. Compare
+history.json (validation) and test.json (held-out) and matched greedy
+benchmark/pilot on each model_final.pth, with separate output
+directories. Do not select on repeated held-out test results;
+reserve independent gameplay seeds for later confirmation.
+No automatic promotion or V2 search/self-play launch.
+
+Validation during source edit: exact residual_policy.py blob tested with CPU PyTorch 2.10, a shape-compatible synthetic source trunk and stub geometry/API modules. Width 8 and champion-shaped width 64 both passed forward/backward, single-vs-batch, zero-action value and deterministic line/contact checks. The width64 synthetic configuration has 1,389,534 parameters. This is not a full-repository test, real checkpoint load, native legality test or CUDA bootstrap. Run the local commands above.
