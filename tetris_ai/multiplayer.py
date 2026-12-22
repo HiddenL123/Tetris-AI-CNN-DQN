@@ -131,6 +131,48 @@ class VersusBoard(AdvEnv):
         finally:
             del self._candidate_context
 
+    def _batch_native_states(self,placements,geometry,future_props,garbage):
+        """Assemble candidate observations in contiguous arrays.
+
+        Geometry is native; Python still owns exact attack rules and the
+        projected v5 context. Identical context calculations are shared.
+        """
+        if type(self) is not VersusBoard:return None
+        placed,cleared,stats=geometry
+        n=len(placements)
+        if not n:return {}
+        piece,hold,queue,impending,total=future_props
+        scalars=np.empty((n,14),dtype=np.float32)
+        scalars[:,:7]=[piece,hold,*queue]
+        scalars[:,8:12]=stats
+        scalars[:,12:14]=[impending,total]
+        actions=np.empty((n,5),dtype=np.float32)
+        extra=getattr(self,'_candidate_context',None)
+        if extra is None:extra=self._observation_context()
+        contexts=np.empty((n,len(extra)+(12 if self.observation_version==5 else 0)),dtype=np.float32)
+        attacks={};projections={}
+        for i,(pos,rot,last,seq) in enumerate(placements):
+            action=(*pos,rot,self.current_piece,garbage)
+            actions[i]=action
+            lines=int(stats[i,0])
+            spin=self.check_t_spin(placed[i],pos,rot,self.current_piece,last) if lines else 'No'
+            perfect=bool(lines and not cleared[i].any())
+            key=(lines,spin,perfect)
+            if key not in attacks:
+                attacks[key]=self.rules.attack(lines,spin,self.combo+1,self.back_to_back,perfect=perfect)
+            scalars[i,7]=attacks[key]
+            if self.observation_version==5:
+                project_key=(lines,spin,int(scalars[i,7]))
+                if project_key not in projections:
+                    projections[project_key]=self._projected_features(placed[i],action,last,scalars[i])
+                contexts[i,:len(extra)-1]=extra[:-1]
+                contexts[i,len(extra)-1:-1]=projections[project_key]
+                contexts[i,-1]=extra[-1]
+            else:contexts[i]=extra
+        combined=np.concatenate((scalars,contexts),axis=1)
+        return {(pos,rot,last):((cleared[i,self.hidden_rows:].copy(),combined[i].copy(),actions[i].copy()),seq)
+                for i,(pos,rot,last,seq) in enumerate(placements)}
+
     def _get_board_props(self, board, action, last_move="Default", future_props=None):
         visible, scalars, features = super()._get_board_props(board,action,last_move,future_props)
         extra = getattr(self, "_candidate_context", None)

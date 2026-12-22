@@ -39,6 +39,7 @@ def run(args):
     if args.output.exists():raise FileExistsError(args.output)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     native_search.set_backend('native')
+    native_search.set_engine('reference')
     torch.set_num_threads(1)
     torch.manual_seed(args.seed)
     model=load_multiplayer_weights(args.model,args.device).eval()

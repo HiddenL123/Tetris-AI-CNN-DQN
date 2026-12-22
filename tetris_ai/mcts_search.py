@@ -83,7 +83,7 @@ class Search:
 
     def prepare_many(self,nodes):
         """Evaluate independent frontier nodes together; preserve each ordering."""
-        pending=[]; seen=set()
+        pending=[]; seen=set(); waiting_by_key={}; duplicates=[]
         for node in nodes:
             if node.entries is not None or id(node) in seen:continue
             seen.add(id(node));self.check()
@@ -100,6 +100,11 @@ class Search:
                     self.timings['cache_hits']+=1
                     self.assign(node,cached)
                     continue
+                if self.fast and key in waiting_by_key:
+                    duplicates.append((node,waiting_by_key[key]))
+                    self.timings['cache_hits']+=1
+                    continue
+                waiting_by_key[key]=node
             pending.append((node,key))
         if not pending:return
         if self.batch_size:
@@ -114,6 +119,7 @@ class Search:
             for node,key in pending:
                 q=self.predict(node.entries);self.assign(node,q)
                 if self.cache is not None:self.cache.put(key,q)
+        for node,source in duplicates:self.assign(node,source.q)
 
     def assign(self,node,q):
         node.q=q

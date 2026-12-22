@@ -30,6 +30,9 @@ class Evaluator:
 
 class NativeExactTests(unittest.TestCase):
     def setUp(self):
+        for key in ('_engine','_movegen','_exact_kernels'):
+            self.addCleanup(setattr,native_search,key,getattr(native_search,key))
+        native_search.set_engine('reference')
         mode=native_search._mode
         exact=native_search._exact_kernels
         self.addCleanup(native_search.set_backend,mode)

@@ -41,6 +41,8 @@ def main():
     a=p.parse_args()
     if min(a.positions,a.repeats)<1 or a.output.exists():p.error('Invalid counts or output exists')
     native_search.set_backend('native')
+    # Measure kernel/wrapper rather than warmed cache hits.
+    native_search.set_engine('reference')
     native_search.set_exact_kernels(False)
     native_search.set_movegen('bfs')
     rows=[]

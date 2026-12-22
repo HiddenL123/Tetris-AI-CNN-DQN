@@ -78,6 +78,9 @@ class intEnv(DQNEnv):
             piece_id = self.current_piece
             garbage = self.garbage_queue[0] if self.garbage_queue else 0
             geometry = native_search.candidate_geometry(self, placements)
+            if geometry is not None and native_search.fast_engine() and hasattr(self,'_batch_native_states'):
+                batched=self._batch_native_states(placements,geometry,future_props,garbage)
+                if batched is not None:return batched
             for i,(pos, rotation, last, sequence) in enumerate(placements):
                 if geometry is None:
                     board, _ = self._simulate_placement(TETROMINOS[piece_id][rotation], pos)

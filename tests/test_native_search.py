@@ -10,6 +10,9 @@ from tetris_ai.multiplayer import Packet, VersusBoard
 
 class NativeSearchTests(unittest.TestCase):
     def setUp(self):
+        for key in ('_engine','_movegen','_exact_kernels'):
+            self.addCleanup(setattr,native_search,key,getattr(native_search,key))
+        native_search.set_engine('reference')
         self.previous = native_search._mode
         self.addCleanup(native_search.set_backend, self.previous)
 
