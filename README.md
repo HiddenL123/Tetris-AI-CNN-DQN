@@ -384,3 +384,7 @@ Rebuild ABI 5 with `python -m scripts.build_native_search`. Native-capable runne
 ### V1.2 MCTS efficiency
 
 The fast profile now omits movement witnesses for internal search nodes, deduplicates rule-equivalent landings, and shares native geometry across identical boards with different context. FP32 remains default; optional `--mcts-precision fp16` uses CUDA autocast. Use `TETRIS_MCTS_V12=0` for the V1.1 control. See [V1.2 tests and matched-position benchmark](docs/mcts_v12.md).
+
+### V1.3 search infrastructure
+
+FP32 remains default. Fast MCTS now supports individual-candidate caching, exact sampled-state transpositions, reusable public expansions and precomputed native piece masks. Set `TETRIS_MCTS_V13=0` for the V1.2 search control. See [V1.3 tests and matched-position benchmark](docs/mcts_v13.md).
