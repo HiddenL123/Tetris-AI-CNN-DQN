@@ -307,7 +307,7 @@ class DynamicPolicyValue(nn.Module):
 def save_model(path,model,provenance):
     # Separate artifact, never overwrite source/archived weights.
     with open(path,'xb') as f:
-        torch.save(dict(architecture=ARCH,format_version=1,source_config=model.source_config,
+        torch.save(dict(architecture=model.architecture,format_version=1,source_config=model.source_config,
                         recovery_weight=model.recovery_weight,canonicalize=model.canonicalize,
                         provenance=provenance,state_dict=model.state_dict()),f)
 
@@ -315,9 +315,11 @@ def save_model(path,model,provenance):
 def load_model(path,device='cpu'):
     from .model import build_model
     ck=torch.load(path,map_location='cpu',weights_only=True)
-    if ck.get('architecture')!=ARCH or ck.get('format_version')!=1:raise ValueError('Expected V2 policy/value weights')
+    from .residual_policy import RESIDUAL_ARCH, ResidualPolicyValue
+    classes={ARCH:DynamicPolicyValue,RESIDUAL_ARCH:ResidualPolicyValue}
+    if ck.get('architecture') not in classes or ck.get('format_version')!=1:raise ValueError('Expected V2 policy/value weights')
     source=build_model(4,'combined_pruned_v1',ck['source_config'])
     source.recovery_weight=ck['recovery_weight']
-    model=DynamicPolicyValue(source,ck['canonicalize'])
+    model=classes[ck['architecture']](source,ck['canonicalize'])
     model.load_state_dict(ck['state_dict'],strict=True)
     return model.to(device).eval()

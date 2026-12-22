@@ -21,7 +21,8 @@ from tetris_ai.bag_search import PublicBagTracker, blind_states
 from tetris_ai.collection_io import writer_lock
 from tetris_ai.dynamic_policy import (DynamicPolicyValue, encode_bank_row, encode_board,
     legal_moves, pack_batch, save_model, load_model)
-from tetris_ai.model import load_multiplayer_weights
+from tetris_ai.model import load_multiplayer_weights, build_model
+from tetris_ai.residual_policy import ResidualPolicyValue
 from tetris_ai.multiplayer import BattleMatch
 from tetris_ai.rating import digest
 
@@ -91,15 +92,31 @@ def train(a):
     source_hash=digest(teacher_path)
     if source_hash!=protocol['teacher_sha256']:raise ValueError('Teacher does not match bank')
     source=load_multiplayer_weights(teacher_path,'cpu')
-    model=DynamicPolicyValue(source,canonicalize=not a.no_reflection).to(a.device)
+    if a.variant=='combined':
+        model=DynamicPolicyValue(source,canonicalize=not a.no_reflection).to(a.device)
+    else:
+        # Consume the same random initialization stream for both residual
+        # variants, so newly added heads have identical initial weights.
+        fresh=build_model(4,'combined_pruned_v1',source.model_config)
+        fresh.recovery_weight=source.recovery_weight
+        if a.variant=='residual-transfer':fresh.load_state_dict(source.state_dict(),strict=True)
+        model=ResidualPolicyValue(fresh,canonicalize=not a.no_reflection).to(a.device)
+        del fresh
     del source
+    warmup=0 if a.variant=='residual-scratch' else a.warmup
+    back=[] if a.variant=='residual-scratch' else model.backbone_parameters()
+    parameters=sum(p.numel() for p in model.parameters())
+    inherited=sum(p.numel() for p in back)
+    print('MODEL',json.dumps(dict(architecture=model.architecture,variant=a.variant,
+        parameters=parameters,inherited_parameters=inherited,warmup=warmup)),flush=True)
     ident=dict(bank_manifest_sha256=digest(a.bank/'manifest.json'),teacher_sha256=source_hash,
                source_config=model.source_config,canonicalize=model.canonicalize,seed=a.seed,
-               device=a.device,threads=a.threads,updates=a.updates,batch=a.batch,warmup=a.warmup,
+               device=a.device,threads=a.threads,updates=a.updates,batch=a.batch,warmup=warmup,
                report_every=a.report_every,backbone_rate=a.backbone_rate,head_rate=a.head_rate,
                q_temperature=a.q_temperature,search_temperature=a.search_temperature,
                search_weight=a.search_weight,value_weight=a.value_weight,
                objective='partial search policy correction + approximate base-return value Huber')
+    if a.variant!='combined':ident.update(variant=a.variant,architecture=model.architecture,parameters=parameters,inherited_parameters=inherited)
     if not a.resume:a.output.mkdir(parents=True,exist_ok=False)
     with writer_lock(a.output/'writer.lock'):
         path=a.output/'protocol.json'
@@ -108,10 +125,10 @@ def train(a):
         else:atomic_json(path,ident)
         data={k:prepare(v,model,a) for k,v in bank.items()}
         del bank
-        back=model.backbone_parameters();ids={id(p) for p in back}
+        ids={id(p) for p in back}
         heads=[p for p in model.parameters() if id(p) not in ids]
-        optimizer=torch.optim.Adam([{'params':back,'lr':a.backbone_rate},
-                                    {'params':heads,'lr':a.head_rate}])
+        groups=([{'params':back,'lr':a.backbone_rate}] if back else [])+[{'params':heads,'lr':a.head_rate}]
+        optimizer=torch.optim.Adam(groups)
         rng=random.Random(a.seed);history=[];start=0
         state_path=a.output/'training_state.pt'
         if a.resume:
@@ -140,7 +157,7 @@ def train(a):
         totals=np.zeros(3,np.float64);count=0
         for step in range(start+1,a.updates+1):
             model.train()
-            for p in back:p.requires_grad_(step>a.warmup)
+            for p in back:p.requires_grad_(step>warmup)
             examples=rng.choices(data['train'],k=a.batch)
             optimizer.zero_grad(set_to_none=True)
             loss,policy,value=objective(model,examples,a.device,a.value_weight)
@@ -234,7 +251,7 @@ def benchmark(a):
             if not done:tracker.advance(b.queue,draws)
     if not rows:raise RuntimeError('Empty benchmark')
     mean1=float(np.mean([r['v1_ms'] for r in rows]));mean2=float(np.mean([r['v2_ms'] for r in rows]))
-    result=dict(positions=len(rows),mean_v1_ms=mean1,mean_v2_ms=mean2,speedup=mean1/mean2,
+    result=dict(architecture=model.architecture,model_sha256=digest(a.model),positions=len(rows),mean_v1_ms=mean1,mean_v2_ms=mean2,speedup=mean1/mean2,
         action_agreement=float(np.mean([r['same_action'] for r in rows])),rows=rows,
         note='greedy full decision, GPU synchronized; same native legal set')
     atomic_json(a.output/'benchmark.json',result);print('BENCHMARK',json.dumps({k:v for k,v in result.items() if k!='rows'}),flush=True)
@@ -243,6 +260,7 @@ def benchmark(a):
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
     t=sub.add_parser('train');t.add_argument('--bank',type=Path,default=Path('logs/mcts-distill-v14-bank'))
+    t.add_argument('--variant',choices=('combined','residual-transfer','residual-scratch'),default='combined')
     t.add_argument('--teacher',type=Path);t.add_argument('--updates',type=int,default=2000)
     t.add_argument('--batch',type=int,default=32);t.add_argument('--warmup',type=int,default=500)
     t.add_argument('--backbone-rate',type=float,default=1e-6);t.add_argument('--head-rate',type=float,default=1e-4)
@@ -263,7 +281,7 @@ def main():
     a=p.parse_args()
     if a.threads<1:p.error('Positive threads required')
     if a.command=='train':
-        if (min(a.updates,a.batch,a.report_every)<1 or not 0<=a.warmup<=a.updates
+        if (min(a.updates,a.batch,a.report_every)<1 or not (a.variant=='residual-scratch' or 0<=a.warmup<=a.updates)
             or not 0<a.backbone_rate<=3e-6 or not 0<a.head_rate<=1e-3
             or not all(math.isfinite(x) and x>0 for x in (a.q_temperature,a.search_temperature,a.value_weight))
             or not 0<=a.search_weight<=1):p.error('Invalid training configuration')
