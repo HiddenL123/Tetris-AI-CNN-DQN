@@ -123,3 +123,7 @@ $env:TETRIS_FULL_NATIVE="0"
 
 Protocol metadata includes full_native and ABI 7. Keep new evaluation
 outputs separate and do not resume incompatible full-state checkpoints.
+
+## ABI 8 continuation
+
+The full-native backend now has optional selective cross-placement graph retention; see [rerooting](reroot.md). The existing full-native benchmark arms disable rerooting to preserve their comparison. Rebuild ABI 8 before running either backend.
