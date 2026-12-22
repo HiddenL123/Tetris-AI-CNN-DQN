@@ -37,10 +37,10 @@ def compact_board(board):
 def candidate_key(state):
     board,scalars,action=state
     # Model transport converts all three arrays to FP32. Binary board arrays
-    # can use a lossless smaller representation; other dtypes use exact bytes.
+    # use their original lossless bytes; other dtypes use exact FP32 bytes.
     a=np.asarray(board)
-    if a.dtype==np.uint8 and np.all(a<=1):
-        b=('bits',*compact_board(a))
+    if a.dtype==np.uint8:
+        b=('uint8',a.shape,a.tobytes())
     else:
         b=('float',a.shape,np.asarray(a,dtype=np.float32).tobytes())
     s=np.asarray(scalars,dtype=np.float32)

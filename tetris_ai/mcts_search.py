@@ -338,13 +338,13 @@ class EvaluationCache:
         self.capacity=capacity;self.data=OrderedDict()
         self.samples=BoundedCache(32768)
         self.expansions=BoundedCache(capacity)
-        self.stamp=None
+        self.stamp=None;self.model=None
     def bind(self,model,device):
         config=repr(native_search.engine_config())
         stamp=model_stamp(model,device,native_search.mcts_precision(),config)
-        if stamp is None or stamp!=self.stamp or getattr(model,'training',False):
+        if stamp is None or self.model is not model or stamp!=self.stamp or getattr(model,'training',False):
             self.clear()
-        self.stamp=stamp
+        self.stamp=stamp;self.model=model
     def get(self,key):
         if key in self.data:
             self.data.move_to_end(key)
@@ -353,7 +353,7 @@ class EvaluationCache:
         self.data[key]=np.array(value,copy=True);self.data.move_to_end(key)
         while len(self.data)>self.capacity:self.data.popitem(last=False)
     def clear(self):
-        self.data.clear();self.samples.clear();self.expansions.clear();self.stamp=None
+        self.data.clear();self.samples.clear();self.expansions.clear();self.stamp=None;self.model=None
 
 
 def distinct_roots(board,entries,q,count):

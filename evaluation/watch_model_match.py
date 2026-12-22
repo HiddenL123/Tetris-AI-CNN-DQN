@@ -288,6 +288,8 @@ class ViewerMCTS:
         self.tracker=PublicBagTracker(board.current_piece,board.queue)
         self.model=model;self.device=device;self.args=args
         self.moves=0;self.draws=None
+        from tetris_ai.mcts_search import EvaluationCache
+        self.cache=EvaluationCache(128) if native_search.v13_enabled('persistent') else None
 
     def choose(self,board,candidates):
         if self.draws is not None:self.tracker.advance(board.queue,self.draws)
@@ -301,7 +303,7 @@ class ViewerMCTS:
                          depth=self.args.search_depth,root_width=self.args.root_width,
                          scenarios=self.args.scenarios,method='mcts',simulations=self.args.simulations,
                          batch_size=self.args.batch_size,seed=123000+self.moves*100,
-                         time_limit_ms=self.args.search_budget_ms)
+                         time_limit_ms=self.args.search_budget_ms,cache=self.cache)
         action=entries[i][0]
         self.draws=1+int(action[2] and board.held_piece==-1)
         self.moves+=1
@@ -309,7 +311,9 @@ class ViewerMCTS:
               f' | candidates {report["candidate_ms"]:.1f} | inference {report["inference_ms"]:.1f}'
               f' | sim {report["simulation_ms"]:.1f} | cache {report["cache_ms"]:.1f}'
               f' | evals {report["evaluated_candidates"]} | pathless {report["pathless_candidates"]}'
-              f' | geometry hits {report["geometry_cache_hits"]}',flush=True)
+              f' | geometry hits {report["geometry_cache_hits"]}'
+              f' | Q hits {report["sample_hits"]+report["frontier_duplicates"]}'
+              f' | graph hits {report["graph_hits"]} | expansion hits {report["expansion_hits"]}',flush=True)
         return action
 
 

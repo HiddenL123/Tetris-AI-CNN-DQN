@@ -563,7 +563,7 @@ def run(args):
                 origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
                 pace_ceiling_pps=args.pps,reaction_ms=args.reaction_ms,timing_jitter=args.timing_jitter,
                 timing_seed=args.timing_seed,sampled_reaction_ms=reaction_delay*1000.,minimum_lock_interval=placement_interval)
-            if search_info:record['search']={k:search_info[k] for k in ('depth','completed_rounds','expanded','elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_hits','cache_ms','evaluated_candidates','pathless_candidates','root_duplicates','geometry_cache_hits','geometry_cache_misses')}
+            if search_info:record['search']={k:search_info[k] for k in ('depth','completed_rounds','expanded','elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_hits','cache_ms','evaluated_candidates','pathless_candidates','root_duplicates','geometry_cache_hits','geometry_cache_misses','sample_hits','sample_misses','frontier_duplicates','graph_hits','graph_nodes','expansion_hits','expansion_misses')}
             trace('placement_plan', **record)
             print(json.dumps(record),flush=True)
             if not args.play:
