@@ -392,3 +392,7 @@ FP32 remains default. Fast MCTS now supports individual-candidate caching, exact
 ### Native-state continuation (ABI 6)
 
 Standard MCTS branches retain immutable uint16 row bitboards, native geometry/replay/lock/garbage/recovery and native PUCT statistics. Live boards, model weights, FP32 and graph search remain compatible. Rebuild and run `python -m evaluation.benchmark_native_state` to compare packed state and native statistics separately. See [native-state documentation](docs/native_state.md).
+
+### Full-native MCTS (ABI 7, experimental)
+
+The experimental full-native backend moves standard-board candidate construction, sampled battle state, public bag sampling, transpositions, PUCT/rollout scheduling, and frontier batching into C++. PyTorch remains FP32. Rebuild, run `python -m unittest discover -s tests -p test_native_full.py -v`, and compare using `python -m evaluation.benchmark_full_native --session`. Set `TETRIS_FULL_NATIVE=1` to opt in. See [full-native documentation](docs/full_native.md).

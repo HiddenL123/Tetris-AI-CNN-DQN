@@ -110,3 +110,7 @@ need dense arrays for the existing CNN. Persistent Q and expansion reuse is
 unchanged; cross-placement visit-statistics reconciliation requires handling
 newly revealed pieces, incoming garbage, sampled RNG and changed remaining
 horizons. Do not blindly reuse old depth-specific visits/returns.
+
+## ABI 7 continuation
+
+See [full native MCTS](full_native.md). The older dense/packed/arena ABI 6 behavior remains selectable using the rebuilt ABI 7 library with `TETRIS_FULL_NATIVE=0`. The previous benchmarks explicitly disable the new coordinator for their historical arms.
