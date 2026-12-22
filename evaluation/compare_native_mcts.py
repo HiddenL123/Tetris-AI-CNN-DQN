@@ -23,7 +23,7 @@ from tetris_ai.multiplayer import BattleMatch
 from tetris_ai.rules import PROFILES
 
 
-TIMING={'elapsed_ms','candidate_ms','inference_ms','simulation_ms'}
+TIMING={'elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_ms'}
 
 
 def compare_entries(a,b):
