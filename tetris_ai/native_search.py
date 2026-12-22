@@ -128,6 +128,8 @@ def _load():
             lib.tetris_lock_rows.argtypes=[row_array,*lib.tetris_lock_geometry.argtypes[1:8],row_array,int_array]
             lib.tetris_garbage_rows.argtypes=[row_array,*lib.tetris_search_garbage.argtypes[1:]]
             lib.tetris_rows_health.argtypes=[row_array,integer,integer,int_array]
+            lib.tetris_replay_rows.argtypes=[row_array,*lib.tetris_replay_landing.argtypes[1:]]
+            lib.tetris_replay_rows.restype=integer
             for name in ('tetris_enumerate_rows','tetris_candidate_rows','tetris_lock_rows','tetris_garbage_rows','tetris_rows_health'):
                 getattr(lib,name).restype=integer
             _library = lib
@@ -384,11 +386,15 @@ def candidate_geometry(env, placements):
 def replay_landing(env, sequence):
     if not exact_kernels() or not sequence or any(k not in ('a','d','s','q','e',' ') for k in sequence):
         return None
-    board = np.asarray(env.board)
-    if board.ndim != 2 or board.shape[1] != 10:
-        return None
-    board = np.ascontiguousarray(board == env.MAP_BLOCK,dtype=np.uint8)
-    height,width = board.shape
+    packed=isinstance(env.board,PackedBoard)
+    if packed:
+        board=env.board.rows;height,width=len(board),10
+    else:
+        board = np.asarray(env.board)
+        if board.ndim != 2 or board.shape[1] != 10:
+            return None
+        board = np.ascontiguousarray(board == env.MAP_BLOCK,dtype=np.uint8)
+        height,width = board.shape
     if env.current_rotation not in (0,90,180,270):
         return None
     shapes=_shapes(env.current_piece)
@@ -397,7 +403,8 @@ def replay_landing(env, sequence):
     kicks,counts=_kick_arrays(key)
     seq=np.frombuffer(''.join(sequence).encode('ascii'),dtype=np.uint8)
     result=np.empty(4,dtype=np.int32)
-    status=_library.tetris_replay_landing(board,height,width,shapes,kicks,counts,
+    fn=_library.tetris_replay_rows if packed else _library.tetris_replay_landing
+    status=fn(board,height,width,shapes,kicks,counts,
         *map(int,env.current_pos),env.current_rotation//90,int(env.current_piece!=6),seq,len(seq),result)
     if status==-1:
         return None

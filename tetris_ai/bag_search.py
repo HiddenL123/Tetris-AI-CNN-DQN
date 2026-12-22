@@ -53,11 +53,16 @@ class PublicBagTracker:
         return result[:count]
 
 
-def sampled_board(board,tracker,count,seed):
+def sampled_board(board,tracker,count,seed,*,packed=False):
     from . import native_search
     result=(board.clone_for_search() if native_search.fast_engine() and hasattr(board,'clone_for_search')
             else copy.deepcopy(board))
     result.board[:result.hidden_rows]=[[0]*result.BOARD_WIDTH for _ in range(result.hidden_rows)]
+    if packed:
+        from .multiplayer import VersusBoard
+        from .packed_board import PackedBoard
+        if type(result) is VersusBoard and not hasattr(result,'garbage_origin') and 'KICKS' not in result.__dict__:
+            result.board=PackedBoard.from_dense(result.board)
     result.bag=tracker.sample(count,random.Random(seed))
     result.piece_rng=random.Random(seed)
     result.opponent_height=result.opponent_pending=result.opponent_rate=0.

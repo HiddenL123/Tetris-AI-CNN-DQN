@@ -16,6 +16,7 @@ import numpy as np
 from .bag_search import blind_states, sampled_board
 from . import native_search
 from .multiplayer import VersusBoard
+from .packed_board import PackedBoard
 from .search_cache import BoundedCache, candidate_key, expansion_key, graph_key, model_stamp
 
 GAMMA=.99
@@ -31,7 +32,7 @@ def priors(q,temperature):
     return p/p.sum()
 
 
-@dataclass
+@dataclass(slots=True)
 class Edge:
     node: object
     reward: float
@@ -39,7 +40,7 @@ class Edge:
     total: float=0.
 
 
-@dataclass
+@dataclass(slots=True)
 class Node:
     board: object
     rng_state: object
@@ -266,6 +267,7 @@ class Search:
         if self.fast:
             state=native_search.search_garbage(board,node.rng_state)
             if state is None:
+                if isinstance(board.board,PackedBoard):raise RuntimeError('Packed garbage kernel rejected sampled state')
                 rng=random.Random(node.rng_state);board.resolve_garbage(rng)
                 state=rng.getrandbits(64)
         else:
@@ -416,7 +418,7 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     try:
         for s in range(scenarios):
             search.check()
-            sim=sampled_board(board,tracker,2*(depth+2)+7,seed+s)
+            sim=sampled_board(board,tracker,2*(depth+2)+7,seed+s,packed=native_search.packed_enabled())
             state=((seed+s+90000)&((1<<64)-1) if search.fast else random.Random(seed+s+90000).getstate())
             for i in roots:
                 trees[i,s]=Node(sim,state,remaining=depth)

@@ -247,12 +247,12 @@ EXPORT int tetris_candidate_rows(const uint16_t* rows,int h,int hidden,const int
     return candidate_geometry_impl(nullptr,rows,h,hidden,shapes,poses,count,placed,cleared,stats);
 }
 
-EXPORT int tetris_replay_landing(
-    const uint8_t* board, int height, int width, const int32_t* shapes,
+static int replay_landing_impl(
+    const uint8_t* board,const uint16_t* packed, int height, int width, const int32_t* shapes,
     const int32_t* kicks, const int32_t* counts,
     int x, int y, int r, int rotate_enabled,
     const uint8_t* sequence, int length, int32_t* result) noexcept {
-    if(!board || !shapes || !kicks || !counts || !sequence || !result ||
+    if((!board && !packed) || !shapes || !kicks || !counts || !sequence || !result ||
        height<4 || height>128 || width!=10 || r<0 || r>3 || length<1 || length>4096 ||
        x < -4 || x>=width+4 || y < -4 || y>=height+4) return -1;
     for(int i=0;i<32;++i) if(shapes[i]<0 || shapes[i]>3) return -1;
@@ -261,7 +261,7 @@ EXPORT int tetris_replay_landing(
     auto valid=[&](int px,int py,int pr){
         for(int k=0;k<4;++k) {
             int bx=px+shapes[pr*8+k*2],by=py+shapes[pr*8+k*2+1];
-            if(bx<0||bx>=width||by<0||by>=height||board[by*width+bx]) return false;
+            if(bx<0||bx>=width||by<0||by>=height||(packed ? ((packed[by]>>bx)&1u) : board[by*width+bx])) return false;
         }
         return true;
     };
@@ -291,6 +291,19 @@ EXPORT int tetris_replay_landing(
     return 0;
 }
 
+
+EXPORT int tetris_replay_landing(const uint8_t* board,int h,int w,const int32_t* shapes,
+    const int32_t* kicks,const int32_t* counts,int x,int y,int r,int rotate,
+    const uint8_t* seq,int len,int32_t* result) noexcept {
+    return replay_landing_impl(board,nullptr,h,w,shapes,kicks,counts,x,y,r,rotate,seq,len,result);
+}
+EXPORT int tetris_replay_rows(const uint16_t* rows,int h,int w,const int32_t* shapes,
+    const int32_t* kicks,const int32_t* counts,int x,int y,int r,int rotate,
+    const uint8_t* seq,int len,int32_t* result) noexcept {
+    if(!rows||h<4||h>60)return -1;
+    for(int y=0;y<h;++y)if(rows[y]>1023)return -1;
+    return replay_landing_impl(nullptr,rows,h,w,shapes,kicks,counts,x,y,r,rotate,seq,len,result);
+}
 
 // Column-mask flood fill: a 64-bit word represents all vertical origins
 // for one x, orientation and last-movement class. Cost layers count only
