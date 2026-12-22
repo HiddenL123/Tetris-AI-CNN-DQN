@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 from tetris_ai.model import load_multiplayer_weights
+from tetris_ai import native_search
 from tetris_ai.bag_search import PublicBagTracker, choose
 from tetris_ai.multiplayer import BattleMatch, VersusBoard
 from tetris_ai.rules import PROFILES
@@ -281,10 +282,40 @@ def beam_move(board, entries, model, tracker, device, turn, depth, width, roots,
     return index
 
 
+class ViewerMCTS:
+    """Independent public preview tracking for either seat."""
+    def __init__(self,board,model,device,args):
+        self.tracker=PublicBagTracker(board.current_piece,board.queue)
+        self.model=model;self.device=device;self.args=args
+        self.moves=0;self.draws=None
+
+    def choose(self,board,candidates):
+        if self.draws is not None:self.tracker.advance(board.queue,self.draws)
+        # Strip viewer-only state and animation hooks from hypothetical boards.
+        simulation=copy.copy(board)
+        simulation.__class__=VersusBoard
+        for attr in ('placement_animation','cell_colors','clear_counts'):
+            simulation.__dict__.pop(attr,None)
+        entries=list(candidates.items())
+        i,report=choose(simulation,entries,self.model,self.tracker,self.device,
+                         depth=self.args.search_depth,root_width=self.args.root_width,
+                         scenarios=self.args.scenarios,method='mcts',simulations=self.args.simulations,
+                         batch_size=self.args.batch_size,seed=123000+self.moves*100,
+                         time_limit_ms=self.args.search_budget_ms)
+        action=entries[i][0]
+        self.draws=1+int(action[2] and board.held_piece==-1)
+        self.moves+=1
+        print(f'MCTS placement {self.moves}: {report["completed_rollouts"]} rollouts, {report["elapsed_ms"]:.1f} ms',flush=True)
+        return action
+
+
 def main(args):
     if args.max_pieces <= 0 or args.delay_ms < 0 or args.threads <= 0 or args.move_delay_ms<1:
         raise ValueError("max-pieces and threads must be positive; delay-ms cannot be negative")
 
+    if getattr(args,'engine',None) is not None:native_search.set_engine(args.engine)
+    if getattr(args,'engine',None)=='fast':native_search.set_backend('native')
+    print('ENGINE',native_search.engine_config(),flush=True)
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.set_num_threads(args.threads)
     first = load_multiplayer_weights(args.first, device).eval().requires_grad_(False)
@@ -295,11 +326,16 @@ def main(args):
     first_name = args.first_name or Path(args.first).parent.name
     second_name = args.second_name or Path(args.second).parent.name
     depth = getattr(args, 'beam_depth', 0)
+    first_mcts=getattr(args,'first_search','greedy')=='mcts'
+    second_mcts=getattr(args,'second_search','greedy')=='mcts'
+    if depth and first_mcts:raise ValueError('Choose beam or MCTS for the first seat, not both')
+    if first_mcts:first_name=args.first_name or f"MCTS {Path(args.first).parent.name}"
+    if second_mcts:second_name=args.second_name or f"MCTS {Path(args.second).parent.name}"
     if depth:
         if min(args.beam_width, args.root_width, args.scenarios) < 1:
             raise ValueError("Beam widths and scenario count must be positive")
         first_name = args.first_name or f"Beam D{depth}"
-        second_name = args.second_name or f"Greedy {second_name}"
+        if not second_mcts:second_name = args.second_name or f"Greedy {second_name}"
     env = BattleMatch(
         profile=args.profile,
         opponent="balanced",
@@ -314,6 +350,8 @@ def main(args):
     track_colors(env.player)
     track_colors(env.enemy)
     tracker = PublicBagTracker(env.player.current_piece, env.player.queue) if depth else None
+    left=ViewerMCTS(env.player,first,device,args) if first_mcts else None
+    right=ViewerMCTS(env.enemy,second,device,args) if second_mcts else None
 
     print(f"Match: {first_name} vs {second_name}; profile={args.profile}, seed={args.seed}", flush=True)
     stopped = False
@@ -355,7 +393,10 @@ def main(args):
                 entries = list(env.get_next_states().items())
                 if not entries:
                     raise RuntimeError("The first model has no legal placement before a match outcome")
-                if tracker:
+                if left is not None:
+                    selected=left.choose(env.player,dict(entries))
+                    index=next(i for i,(action,_) in enumerate(entries) if action==selected)
+                elif tracker:
                     index = beam_move(env.player, entries, first, tracker, device, env.pieces,
                                       depth, args.beam_width, args.root_width, args.scenarios)
                 else:
@@ -365,7 +406,8 @@ def main(args):
                 action, (_, sequence) = entries[index]
                 if tracker:
                     draws = 1 + int(action[2] and env.player.held_piece == -1)
-                env.step(action, sequence, mode="realistic", opponent_model=second_policy)
+                env.step(action, sequence, mode="realistic", opponent_model=second_policy,
+                         opponent_chooser=right.choose if right is not None else None)
                 if tracker and env.outcome is None:
                     tracker.advance(env.player.queue, draws)
             if not args.headless and env.outcome is not None:
@@ -385,7 +427,7 @@ def main(args):
         print(f"Result: {winner} ({env.outcome}); cap={args.max_pieces}", flush=True)
     print(f"{first_name}: pieces={env.pieces}, sent={env.player.sent}, "
           f"cancelled={env.player.cancelled}, received={env.player.received}", flush=True)
-    print(f"{second_name}: placements={second_policy.moves}, sent={env.enemy.sent}, "
+    print(f"{second_name}: placements={right.moves if right is not None else second_policy.moves}, sent={env.enemy.sent}, "
           f"cancelled={env.enemy.cancelled}, received={env.enemy.received}", flush=True)
     for name,board in ((first_name,env.player),(second_name,env.enemy)):
         print(f"{name} clear counts{' (partial match)' if stopped else ''}:",flush=True)
@@ -398,6 +440,13 @@ if __name__ == "__main__":
     parser.add_argument("--second", required=True, type=Path, help="Weight file for the right/opponent board")
     parser.add_argument("--first-name", help="Display name for the first model")
     parser.add_argument("--second-name", help="Display name for the second model")
+    parser.add_argument("--engine",choices=("fast","reference"))
+    parser.add_argument("--first-search",choices=("greedy","mcts"),default="greedy")
+    parser.add_argument("--second-search",choices=("greedy","mcts"),default="greedy")
+    parser.add_argument("--search-depth",type=int,choices=range(1,15),default=7)
+    parser.add_argument("--simulations",type=int,default=4)
+    parser.add_argument("--batch-size",type=int,default=256)
+    parser.add_argument("--search-budget-ms",type=float,default=None)
     parser.add_argument("--beam-depth", type=int, choices=range(1,15), default=0,
                         help="Enable opponent-blind beam search on the left only (default greedy)")
     parser.add_argument("--beam-width", type=int, default=2, help="Beam width per root (default 2)")

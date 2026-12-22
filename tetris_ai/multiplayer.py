@@ -345,7 +345,7 @@ class BattleMatch:
         self._context()
         return {} if self.outcome else self.player.get_next_states()
 
-    def step(self, action, sequence, mode="fast", render=False, opponent_model=None):
+    def step(self, action, sequence, mode="fast", render=False, opponent_model=None, *, opponent_chooser=None):
         if self.outcome:
             raise RuntimeError("Reset a finished match before stepping")
         if opponent_model is not None and self.enemy.observation_version != opponent_model.observation_version:
@@ -362,14 +362,21 @@ class BattleMatch:
             self.credit-=1
             self._context()
             candidates=self.enemy.get_next_states()
-            if opponent_model is None:
+            if not candidates:
+                self.enemy.game_over=True
+                break
+            if opponent_chooser is not None:
+                enemy_action=opponent_chooser(self.enemy,candidates)
+                if enemy_action not in candidates:raise ValueError('Opponent chooser returned an illegal action')
+                _,seq=candidates[enemy_action]
+            elif opponent_model is None:
                 enemy_action,(_,seq)=heuristic_choice(candidates,self.style)
             else:
                 entries=list(candidates.items())
                 device=next(opponent_model.parameters()).device
                 values=opponent_model.batch_predict([v[0] for _,v in entries],device)
                 enemy_action,(_,seq)=entries[int(np.argmax(values))]
-            self.enemy.play_moves(enemy_action,move_seq=seq)
+            self.enemy.play_moves(enemy_action,move_seq=seq,mode='realistic' if opponent_chooser is not None else 'fast')
             self.player.enqueue(self.enemy.resolve_garbage(self.rng))
             if hasattr(self,'exposure_counts'):
                 self.exposure_counts['opponent_placements'] += 1

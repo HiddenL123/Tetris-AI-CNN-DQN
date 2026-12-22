@@ -27,6 +27,30 @@ class WatchModelMatchTests(unittest.TestCase):
         env.step(action, seq, mode='realistic')
         self.assertEqual(shown, [action])
 
+    def test_mcts_both_seats_track_public_queue_without_animating_search(self):
+        from argparse import Namespace
+        from evaluation.watch_model_match import ViewerMCTS
+        class Model:
+            observation_version=4
+            def batch_predict(self,states,device):
+                return [float(s[1][8]-.5*s[1][9]) for s in states]
+        env=BattleMatch('balanced','balanced',seed=42,max_pieces=3)
+        args=Namespace(search_depth=2,root_width=2,scenarios=1,simulations=1,
+                       batch_size=64,search_budget_ms=None)
+        track_colors(env.player);track_colors(env.enemy)
+        shown=[]
+        for board in (env.player,env.enemy):
+            board.placement_animation=lambda board,action,seq:shown.append(action)
+        left=ViewerMCTS(env.player,Model(),'cpu',args)
+        right=ViewerMCTS(env.enemy,Model(),'cpu',args)
+        while env.outcome is None:
+            candidates=env.get_next_states()
+            action=left.choose(env.player,candidates)
+            env.step(action,candidates[action][1],mode='realistic',opponent_chooser=right.choose)
+        self.assertEqual(left.moves,3)
+        self.assertEqual(right.moves,3)
+        self.assertEqual(len(shown),6)
+
     def test_clear_categories_are_exclusive(self):
         counts=ClearCounts()
         for lines in range(1,5):counts.record(lines,'No')
