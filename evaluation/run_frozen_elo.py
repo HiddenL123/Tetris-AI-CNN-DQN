@@ -7,7 +7,7 @@ from pathlib import Path
 
 from curriculum.legacy.run_curriculum_v3 import read_panel
 from curriculum.run_curriculum_v6 import atomic_json, read_json
-from evaluation.run_ladder import load_policy, play
+from evaluation.run_ladder import frozen_mcts_options, load_policy, play
 from tetris_ai.collection_io import writer_lock
 from tetris_ai.frozen_elo import estimate
 from tetris_ai.rating import digest
@@ -37,7 +37,7 @@ def summarize(games, names, entries):
                 by_opponent=groups)
 
 
-def run_matches(model, names, entries, profiles, seed, seeds, device, file, progress, *, offense_ids=()):
+def run_matches(model, names, entries, profiles, seed, seeds, device, file, progress, *, offense_ids=(), planner=None):
     schedule = list(product(names, profiles, range(seed,seed+seeds), (False,True)))
     if not schedule or len(set(schedule)) != len(schedule):
         raise ValueError('Empty or duplicate match schedule')
@@ -53,6 +53,11 @@ def run_matches(model, names, entries, profiles, seed, seeds, device, file, prog
             current = name
         progress(games,name,len(schedule))
         options = {'track_offense':True} if offense_ids and entries[name]['id'] in offense_ids else {}
+        if planner:
+            def heartbeat(moves,ms,changes):
+                print(f'Game {len(games)+1}/{len(schedule)} {name} {profile} seed={value} '
+                      f'swap={swap} moves={moves} search_ms={ms:.0f} changes={changes}',flush=True)
+            options.update(planner=planner,planner_second=swap,heartbeat=heartbeat,track_offense=True)
         outcome,detail = play(other if swap else model, model if swap else other, profile,value,**options)
         if swap:
             outcome = {'win':'loss','loss':'win'}.get(outcome,outcome)
@@ -70,6 +75,8 @@ def main():
     parser.add_argument('--seeds',type=int,default=2,help='Matched seeds per matchup (default 2, 96 games)')
     parser.add_argument('--device',choices=['cpu','cuda'],default='cpu')
     parser.add_argument('--threads',type=int,default=2)
+    parser.add_argument('--mcts',action='store_true',
+                        help='Use public-bag MCTS for the candidate in both seats (depth 7, 4 roots, 2 scenarios, 4 simulations, batch 256)')
     parser.add_argument('--output',type=Path,help='Resumable directory, defaults under logs/frozen-elo')
     parser.add_argument('--plan-only',action='store_true',help='Verify hashes and print schedule without playing')
     args = parser.parse_args()
@@ -83,8 +90,12 @@ def main():
     protocol = dict(model_sha256=identity, panel_sha256=panel_id, opponents=names,
                     profiles=manifest['profiles'],cap=manifest['cap'],seed=args.seed,
                     seeds=args.seeds,device=args.device,threads=args.threads,games=total)
+    planner = None
+    if args.mcts:
+        planner = frozen_mcts_options()
+        protocol.update(planner=planner,planner_seed=123000,planner_seed_stride=100)
     out = args.output or Path('logs/frozen-elo')/(
-        f'{identity[:12]}-{panel_id[:8]}-{args.seed}-{args.seeds}-{args.device}')
+        f'{identity[:12]}-{panel_id[:8]}-{args.seed}-{args.seeds}-{args.device}'+('-mcts' if planner else ''))
     print(json.dumps(protocol,indent=2),flush=True)
     print('Output',out,flush=True)
     if args.plan_only:return
@@ -106,6 +117,11 @@ def main():
         if digest(args.model)!=identity:raise ValueError('Model changed during loading')
 
         def report(result):
+            if planner:
+                games = read_json(out/'games.json') if result['games'] else []
+                calls = sum(g['planning_calls'] for g in games)
+                result.update(planning_calls=calls,planning_changes=sum(g['planning_changes'] for g in games),
+                              mean_search_ms=sum(g['planning_ms'] for g in games)/calls if calls else None)
             result.update(complete=result['games']==total, planned_games=total)
             atomic_json(out/'summary.json',result)
             rating = 'unrated' if result['elo'] is None else f"{result['elo']:.1f} Elo (SE {result['elo_se']:.1f})"
@@ -117,7 +133,7 @@ def main():
             report(summarize(games,names,entries))
 
         result = run_matches(model,names,entries,manifest['profiles'],args.seed,args.seeds,
-                             args.device,out/'games.json',progress)
+                             args.device,out/'games.json',progress,planner=planner)
         report(result)
 
 

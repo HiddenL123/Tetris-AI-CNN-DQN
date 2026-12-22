@@ -16,6 +16,12 @@ The [opening and spatial-head experiment](docs/curriculum.md#opening-and-spatial
 
 Estimate one checkpoint's [frozen Elo](docs/ladder.md#estimate-a-checkpoint-against-frozen-ratings) with `python -m evaluation.run_frozen_elo <model.pth>`. The command resumes saved matches and leaves the ladder unchanged.
 
+Compare the active ladder with [cyclic matchup ratings](docs/ladder.md#recorded-matchup-analysis) using `python -m evaluation.cyclic_elo --output logs/cyclic-analysis`. This read-only diagnostic requires SciPy and evaluates recorded pairings only.
+
+Run the experimental weights-only Elo diagnostic with `python -m evaluation.weight_elo --output logs/weight-elo-new` (choose a new directory). It uses PyTorch, NumPy and SciPy to fit ridge regression on parameter statistics from active rated checkpoints. See `heldout.csv` for predictions with each named experiment group excluded and `report.json` for errors. Groups are inferred from names and may share ancestry. For a trusted checkpoint use `python -m evaluation.weight_elo --predict logs/weight-elo-new/model.json --weights path/to/model.pth`. This uses the full fit, so training members receive in-sample estimates. Search settings are invisible to this diagnostic.
+
+Add `--mcts --device cuda --threads 1` for seven-placement public-bag MCTS on the candidate in both seats. Frozen opponents retain their usual policies. Search uses four roots, two scenarios, four simulations and a neural batch size of 256. Use a separate output directory for each protocol. Repeating the command resumes after the last completed game.
+
 For quick DQN validation, set `--eval-every 5000` on a fresh run. The default [CNN panel](docs/training.md#quick-dqn-validation) uses `best_models/training_opponents.json` and swaps seats for 36 games per check.
 
 Develop a multiplayer Tetris CNN through competitive reinforcement learning, supervised tactical curricula, dataset collection and knowledge distillation. The engine has 22 rows, but the network sees only the 20 visible rows. Board-summary features also exclude hidden occupancy.
@@ -61,6 +67,8 @@ python -m evaluation.watch_model_match --first <first-model.pth> --second <secon
 In the viewer, **Space** toggles autoplay, **N** advances one player turn plus scheduled opponent responses, and **Q/Escape** exits. Omit `--start-paused` to start automatically. The final board stays visible until dismissed. Colors are display-only and do not change model observations or game rules.
 
 Use the same DQN weights for both sides and add `--beam-depth 3` to watch the left model use opponent-blind beam search against regular greedy play. Defaults match the pilot with `--beam-width 2 --root-width 3 --scenarios 1`. Only selected moves are animated.
+
+Use `--mcts-both` for frozen Elo MCTS on both boards with independent public bag trackers. Each placement uses depth 7, four roots, two scenarios, four rounds and batches of 256. Add `--threads 1 --max-pieces 1000 --device cuda` to match the champion evaluation.
 
 **A** toggles movement animation for both models: hold, horizontal movement, rotations and the drop into place. Add `--animate` to start with animation enabled and `--move-delay-ms 60` to slow it down. Animation uses display copies and does not change match timing, decisions or rewards. Space/N during animation select the mode for the next turn; Q/Escape exits immediately.
 

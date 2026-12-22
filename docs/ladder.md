@@ -1,5 +1,15 @@
 # Internal competitive ladder
 
+## Recorded matchup analysis
+
+Run `python -m evaluation.cyclic_elo --output logs/cyclic-analysis` with SciPy installed. Choose a new output directory. The command reads active competitors from SQLite in read-only mode. Only decided results contribute to fitting. It uses the balanced heuristic at 1000 with the same 600-point prior as the ladder.
+
+The implementation fits [multidimensional Elo](https://arxiv.org/abs/1806.02643) by regularized maximum likelihood with eight deterministic restarts. Each policy has base strength r and two coordinates x and y. For A against B, log odds are (rA − rB) / (400 / ln 10) + xA yB − yA xB. The default coordinate penalty is 2, configurable via `--penalty`. Coordinates have no intrinsic play-style labels.
+
+`ratings.csv` ranks base strength. `matchups.csv` gives A's probabilities and the interaction in Elo points only for observed, decided pairings connected to the anchor. `cycles.csv` lists strict A over B, B over C, C over A majorities in that order. Shared seeds have decided games on all three edges. Matching seeds reproduce all three majorities. Neither statistic establishes significance.
+
+`summary.json` compares log loss and Brier score by leaving out one seed across all profiles and seats. Only pairs with other decided seeds in the training graph are scored. The pooled scores weight each eligible game equally. Single-seed matchups can contribute to the full-data fit but cannot validate it. This diagnostic excludes separate frozen evaluation runs.
+
 ## Estimate a checkpoint against frozen ratings
 
 ```powershell

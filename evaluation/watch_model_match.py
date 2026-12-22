@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+from evaluation.run_ladder import PlannedSeat, frozen_mcts_options
 
 from tetris_ai.model import load_multiplayer_weights
 from tetris_ai.bag_search import PublicBagTracker, choose
@@ -281,6 +282,16 @@ def beam_move(board, entries, model, tracker, device, turn, depth, width, roots,
     return index
 
 
+class ViewerMCTS(PlannedSeat):
+    def planning_board(self):
+        # Search deep-copies this snapshot. Keep animation and color tracking live-only.
+        board = copy.copy(self.board)
+        board.__class__ = VersusBoard
+        for field in ('placement_animation', 'cell_colors', 'clear_counts'):
+            vars(board).pop(field, None)
+        return board
+
+
 def main(args):
     if args.max_pieces <= 0 or args.delay_ms < 0 or args.threads <= 0 or args.move_delay_ms<1:
         raise ValueError("max-pieces and threads must be positive; delay-ms cannot be negative")
@@ -309,7 +320,14 @@ def main(args):
         recovery_weight=first.recovery_weight,
         observation_version=first.observation_version,
     )
-    second_policy = CountedModel(second)
+    first_policy = None
+    if getattr(args, 'mcts_both', False):
+        first_policy = ViewerMCTS(first, env.player, frozen_mcts_options())
+        second_policy = ViewerMCTS(second, env.enemy, frozen_mcts_options())
+        first_name = args.first_name or f"Left MCTS {first_name}"
+        second_name = args.second_name or f"Right MCTS {second_name}"
+    else:
+        second_policy = CountedModel(second)
     env.set_opponent_model(second_policy)
     track_colors(env.player)
     track_colors(env.enemy)
@@ -355,7 +373,9 @@ def main(args):
                 entries = list(env.get_next_states().items())
                 if not entries:
                     raise RuntimeError("The first model has no legal placement before a match outcome")
-                if tracker:
+                if first_policy is not None:
+                    index = first_policy.pick(entries, device)
+                elif tracker:
                     index = beam_move(env.player, entries, first, tracker, device, env.pieces,
                                       depth, args.beam_width, args.root_width, args.scenarios)
                 else:
@@ -398,7 +418,10 @@ if __name__ == "__main__":
     parser.add_argument("--second", required=True, type=Path, help="Weight file for the right/opponent board")
     parser.add_argument("--first-name", help="Display name for the first model")
     parser.add_argument("--second-name", help="Display name for the second model")
-    parser.add_argument("--beam-depth", type=int, choices=range(1,15), default=0,
+    search = parser.add_mutually_exclusive_group()
+    search.add_argument("--mcts-both", action="store_true",
+                        help="Use frozen Elo MCTS on both sides (depth 7, 4 roots, 2 scenarios, 4 rounds, batch 256)")
+    search.add_argument("--beam-depth", type=int, choices=range(1,15), default=0,
                         help="Enable opponent-blind beam search on the left only (default greedy)")
     parser.add_argument("--beam-width", type=int, default=2, help="Beam width per root (default 2)")
     parser.add_argument("--root-width", type=int, default=3, help="Initial moves to compare (default 3)")

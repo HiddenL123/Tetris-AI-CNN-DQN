@@ -47,7 +47,53 @@ class Counted:
         return self.model.batch_predict(states,device)
 
 
-def play(a,b,profile,seed,*,cap=rating.CAP,player_pps=1.,track_offense=False):
+def frozen_mcts_options():
+    return dict(method='mcts', depth=7, root_width=4, scenarios=2, simulations=4, batch_size=256)
+
+
+class PlannedSeat(Counted):
+    """Match-local public bag history for a single planning policy."""
+    def __init__(self, model, board, options):
+        from tetris_ai.bag_search import PublicBagTracker
+        super().__init__(model)
+        self.board = board
+        self.options = options
+        self.tracker = PublicBagTracker(board.current_piece,board.queue)
+        self.changes = self.expanded = self.rounds = 0
+        self.elapsed_ms = 0.
+
+    def planning_board(self):
+        return self.board
+
+    def pick(self, entries, device):
+        from tetris_ai.bag_search import choose
+        if self.moves:
+            self.tracker.advance(self.board.queue,self.draws)
+        i,info = choose(self.planning_board(),entries,self.model,self.tracker,device,
+                        seed=123000+100*self.moves,**self.options)
+        self.draws = 1+int(entries[i][0][2] and self.board.held_piece==-1)
+        self.moves += 1
+        self.changes += int(i!=info['baseline'])
+        self.expanded += info['expanded']
+        self.rounds += info['completed_rounds']
+        self.elapsed_ms += info['elapsed_ms']
+        return i
+
+    def batch_predict(self, states, device):
+        # BattleMatch supplies only encoded states for the second seat.
+        import numpy as np
+        entries = list(self.board.get_next_states().items())
+        if len(entries)!=len(states) or any(
+                not np.array_equal(x,y) for state,(_, (encoded,_)) in zip(states,entries)
+                for x,y in zip(state,encoded)):
+            raise RuntimeError('Second-seat candidate order changed during search')
+        values = np.zeros(len(entries))
+        values[self.pick(entries,device)] = 1.
+        return values
+
+
+def play(a,b,profile,seed,*,cap=rating.CAP,player_pps=1.,track_offense=False,
+         planner=None,planner_second=False,heartbeat=None):
     import torch
     from tetris_ai.multiplayer import BattleMatch
     from tetris_ai.learning import board_health
@@ -55,6 +101,10 @@ def play(a,b,profile,seed,*,cap=rating.CAP,player_pps=1.,track_offense=False):
                     recovery_weight=a.recovery_weight,observation_version=a.observation_version)
     env.set_opponent_model(b)
     counted=Counted(b)
+    if planner:
+        planned = PlannedSeat(b,env.enemy,planner) if planner_second else PlannedSeat(a,env.player,planner)
+        if planner_second:
+            counted = planned
     if track_offense:
         from tetris_ai.offense import Tracker
         trackers = [Tracker(), Tracker()]
@@ -65,9 +115,15 @@ def play(a,b,profile,seed,*,cap=rating.CAP,player_pps=1.,track_offense=False):
         while env.outcome is None:
             entries=list(env.get_next_states().items())
             if not entries: raise RuntimeError('No legal placements in nonterminal match')
-            values=a.batch_predict([v[0] for _,v in entries],next(a.parameters()).device)
-            action,(_,seq)=entries[max(range(len(values)),key=values.__getitem__)]
+            if planner and not planner_second:
+                index=planned.pick(entries,next(a.parameters()).device)
+            else:
+                values=a.batch_predict([v[0] for _,v in entries],next(a.parameters()).device)
+                index=max(range(len(values)),key=values.__getitem__)
+            action,(_,seq)=entries[index]
             env.step(action,seq,mode='realistic',opponent_model=counted)
+            if planner and heartbeat and (env.pieces==1 or env.pieces%25==0):
+                heartbeat(planned.moves,planned.elapsed_ms,planned.changes)
             for i,board in enumerate((env.player,env.enemy)):
                 if track_offense and trackers[i].moves < (env.pieces,counted.moves)[i]:
                     trackers[i].observe(board)
@@ -81,6 +137,13 @@ def play(a,b,profile,seed,*,cap=rating.CAP,player_pps=1.,track_offense=False):
     if track_offense:
         for seat,tracker,board in zip(('first','second'),trackers,(env.player,env.enemy)):
             details[seat].update(tracker.finish(board,details[seat]['pieces']))
+    if planner:
+        row = details['second' if planner_second else 'first']
+        if row['pieces']!=planned.moves:
+            raise RuntimeError('Search count does not match placements')
+        row.update(planning_calls=planned.moves,planning_changes=planned.changes,
+                   planning_expanded=planned.expanded,planning_ms=planned.elapsed_ms,
+                   completed_mcts_rounds=planned.rounds)
     return env.outcome,details
 
 

@@ -8,6 +8,24 @@ from tetris_ai.frozen_elo import estimate
 
 
 class FrozenEloTests(unittest.TestCase):
+    def test_mcts_only_on_candidate_in_both_seats(self):
+        import torch
+        from evaluation.run_ladder import play
+        from tetris_ai.model import MultiplayerCNN
+        from tetris_ai.mcts_search import choose
+        torch.set_num_threads(1)
+        candidate,other=MultiplayerCNN().eval(),MultiplayerCNN().eval()
+        planner=dict(method='mcts',depth=2,root_width=2,scenarios=1,simulations=1,batch_size=256)
+        for swap in (False,True):
+            with patch('tetris_ai.mcts_search.choose',wraps=choose) as search:
+                result,rows=play(other if swap else candidate,candidate if swap else other,
+                                 'balanced',42,cap=3,planner=planner,planner_second=swap,track_offense=True)
+            self.assertEqual(result,'capped')
+            self.assertEqual(search.call_count,3)
+            self.assertTrue(all(c.args[2] is candidate for c in search.call_args_list))
+            self.assertEqual(rows['second' if swap else 'first']['completed_mcts_rounds'],3)
+            self.assertNotIn('planning_calls',rows['first' if swap else 'second'])
+
     def test_symmetric_and_one_sided(self):
         elo,se = estimate([(1000,10,10)])
         self.assertAlmostEqual(elo,1000)
