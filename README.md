@@ -400,3 +400,7 @@ The experimental full-native backend moves standard-board candidate construction
 ### Selective graph rerooting (ABI 8, experimental)
 
 Retain only the chosen action's reachable lookahead, discard invalid branches as the preview and garbage change, and reuse exact observations/compatible transitions. No accumulating all-position session cache in this mode. Set `TETRIS_FULL_NATIVE=1` and `TETRIS_REROOT=1` after rebuilding and validating. Compare `python -m evaluation.benchmark_reroot --session`; see [reroot documentation](docs/reroot.md).
+
+### V1.4 frozen MCTS distillation
+
+Direct search supervision from the frozen native MCTS champion, reusable public-state dataset for later policy/value training, disjoint whole-game splits and masked greedy validation. See [protocol and run commands](docs/mcts_distill.md).

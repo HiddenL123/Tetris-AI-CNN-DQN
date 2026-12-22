@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import random
+import tempfile
 
 import numpy as np
 import torch
@@ -57,8 +58,9 @@ def write_game(path,rows,game):
         offsets.append(offsets[-1]+len(r['q']))
         roots.append(r['roots']);root_offsets.append(root_offsets[-1]+len(r['roots']))
     # All indices in each row are local to that position.
-    tmp=path.with_suffix('.tmp')
-    with tmp.open('xb') as f:
+    # A killed collection leaves only an ignored unique temporary file.
+    with tempfile.NamedTemporaryFile(dir=path.parent,suffix='.tmp',delete=False) as f:
+        tmp=Path(f.name)
         np.savez_compressed(f,offsets=np.asarray(offsets,np.int64),
             root_offsets=np.asarray(root_offsets,np.int64),
             board=np.stack([r['board'] for r in rows]),
@@ -123,7 +125,9 @@ def collect_game(a,teacher,split,episode,count):
             roots=np.asarray(info['roots'],np.int32)
             scores=np.asarray(info['scores'],np.float32)
             scenarios=np.asarray([d['scenario_values'] for d in info['root_details']],np.float32)
-            if scenarios.shape!=(len(roots),a.scenarios) or len(scores)!=len(roots):
+            if (scenarios.shape!=(len(roots),a.scenarios) or len(scores)!=len(roots)
+                    or index not in roots or info['baseline'] not in roots
+                    or not np.isfinite(q).all() or not np.isfinite(scores).all() or not np.isfinite(scenarios).all()):
                 raise RuntimeError('Unexpected teacher root report')
             # Most states follow the stronger teacher; a minority follow the
             # greedy policy to broaden the visited-state distribution.
@@ -360,7 +364,10 @@ def panel(a):
         decided_win_rate=c['win']/(c['win']+c['loss']) if c['win']+c['loss'] else None,
         generated_app=sum(g['generated'] for g in games)/max(1,n),
         sent_app=sum(g['sent'] for g in games)/max(1,n),
-        peak_holes=float(np.mean([g['peak_holes'] for g in games])))
+        peak_holes=float(np.mean([g['peak_holes'] for g in games])),
+        tetris_per100=100*sum(g.get('tetris',0) for g in games)/max(1,n),
+        tsd_per100=100*sum(g.get('full_2',0) for g in games)/max(1,n),
+        tst_per100=100*sum(g.get('full_3',0) for g in games)/max(1,n))
     atomic_json(a.output/'games.json',games);atomic_json(a.output/'summary.json',summary)
     print('PANEL',json.dumps(summary),flush=True)
 
