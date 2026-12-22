@@ -21,6 +21,33 @@ if _engine not in ('fast','reference'):
     raise ValueError('TETRIS_ENGINE must be fast or reference')
 _exact_kernels = os.environ.get('TETRIS_EXACT_NATIVE', '1' if _engine=='fast' else '0') == '1'
 _movegen = os.environ.get('TETRIS_MOVEGEN', 'bitparallel' if _engine=='fast' else 'bfs')
+V12_FEATURES=frozenset(('paths','dedup','geometry'))
+_raw_v12=os.environ.get('TETRIS_MCTS_V12','all')
+_v12_features=(V12_FEATURES if _raw_v12=='all' else
+               frozenset() if _raw_v12 in ('0','off','none') else frozenset(_raw_v12.split(',')))
+_mcts_precision=os.environ.get('TETRIS_MCTS_PRECISION','fp32')
+if not _v12_features<=V12_FEATURES or _mcts_precision not in ('fp32','fp16'):
+    raise ValueError('Invalid V1.2 feature list or MCTS precision')
+
+
+def configure_v12(features=None,precision=None):
+    """Process-wide immutable-at-decision-boundary configuration."""
+    global _v12_features,_mcts_precision
+    if features is not None:
+        selected=frozenset(features)
+        if not selected<=V12_FEATURES:raise ValueError('Unknown V1.2 feature')
+        _v12_features=selected
+    if precision is not None:
+        if precision not in ('fp32','fp16'):raise ValueError('Precision must be fp32 or fp16')
+        _mcts_precision=precision
+
+
+def v12_enabled(feature):
+    return feature in _v12_features and fast_engine()
+
+
+def mcts_precision():
+    return _mcts_precision
 
 
 def library_path():
@@ -37,7 +64,7 @@ def _load():
             lib = ctypes.CDLL(str(library_path()))
             lib.tetris_search_abi.argtypes = []
             lib.tetris_search_abi.restype = ctypes.c_int
-            if lib.tetris_search_abi() != 4:
+            if lib.tetris_search_abi() != 5:
                 raise OSError('Native search ABI mismatch; rebuild the module')
             byte_array = np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')
             int_array = np.ctypeslib.ndpointer(dtype=np.int32, flags='C_CONTIGUOUS')
@@ -108,7 +135,9 @@ def engine_config():
     return dict(engine=_engine,backend=actual,movegen=movegen() if actual=='native' else 'python',
                 exact_kernels=bool(actual=='native' and _exact_kernels),
                 search_rng='splitmix64' if fast_engine() else 'python-mt19937',
-                abi=4 if actual=='native' else None,
+                abi=5 if actual=='native' else None,
+                v12_features=sorted(_v12_features) if fast_engine() else [],
+                mcts_precision=_mcts_precision,
                 native_library=library_path().name if actual=='native' else None)
 
 
@@ -162,20 +191,21 @@ def _kick_key(env):
     return offsets
 
 
-def _enumerate_impl(data,height,width,shape_key,kick_key,x,y,r,rotate,depth,bits,soft,initial_rotate):
+def _enumerate_impl(data,height,width,shape_key,kick_key,x,y,r,rotate,depth,bits,soft,initial_rotate,with_paths):
     board=np.frombuffer(data,dtype=np.uint8).reshape(height,width)
     shapes=_shape_array(shape_key);kicks,counts=_kick_arrays(kick_key)
     capacity=(height+8)*(width+8)*4*3
     metadata=np.empty((capacity,6),dtype=np.int32)
-    paths=np.empty(capacity*(height+16+depth*5),dtype=np.uint8)
+    path_capacity=capacity*(height+16+depth*5) if with_paths else 0
+    paths=np.empty(max(1,path_capacity),dtype=np.uint8)
     params=(board,height,width,shapes,kicks,counts,x,y,r,rotate,depth)
     if bits:
-        count=_library.tetris_enumerate_bitparallel(*params,int(soft),int(initial_rotate),metadata,capacity,paths,len(paths))
+        count=_library.tetris_enumerate_bitparallel(*params,int(soft),int(initial_rotate),metadata,capacity,paths,path_capacity)
     else:
         count=_library.tetris_enumerate(*params,metadata,capacity,paths,len(paths))
     if count<0:raise RuntimeError(f'Native placement search failed with status {count}')
     return tuple(((x,y),rotation*90,('', 'other','rotate')[last],
-                  paths[offset:offset+length].tobytes().decode('ascii'))
+                  paths[offset:offset+length].tobytes().decode('ascii') if with_paths else None)
                  for x,y,rotation,last,offset,length in metadata[:count].tolist())
 
 
@@ -186,7 +216,7 @@ def clear_move_cache():
     _cached_enumerate.cache_clear()
 
 
-def _enumerate(env,soft):
+def _enumerate(env,soft,with_paths=True):
     if backend()=='python':return None
     if not 0<=env.MAX_DEPTH<=64 or not env.is_valid_position(
         TETROMINOS[env.current_piece][env.current_rotation],env.current_pos):return None
@@ -195,6 +225,8 @@ def _enumerate(env,soft):
     if not (4<=height<=128 and 4<=width<=128):return None
     bits=movegen()=='bitparallel' and width==10 and height<=60
     if not soft and not bits:return None
+    # The legacy enumerator always produces complete paths.
+    with_paths=bool(with_paths or not bits)
     shape_key=_shape_key(env.current_piece)
     shapes=_shape_array(shape_key)
     if shapes.shape!=(4,4,2) or np.any(shapes<0) or np.any(shapes>3):return None
@@ -202,17 +234,34 @@ def _enumerate(env,soft):
     if kicks is None:return None
     params=(board.tobytes(),height,width,shape_key,kicks,*map(int,env.current_pos),
             env.current_rotation//90,int(env.current_piece!=6),env.MAX_DEPTH,bits,soft,
-            bool(not soft and env.last_move=='rotate'))
+            bool(not soft and env.last_move=='rotate'),with_paths)
     fn=_cached_enumerate if fast_engine() else _enumerate_impl
-    return [(p,r,last,list(seq)) for p,r,last,seq in fn(*params)]
+    return [(p,r,last,list(seq) if seq is not None else None) for p,r,last,seq in fn(*params)]
 
 
-def enumerate_placements(env):
-    return _enumerate(env,True)
+def enumerate_placements(env,*,with_paths=True):
+    return _enumerate(env,True,with_paths)
 
 
-def enumerate_restricted(env):
-    return _enumerate(env,False) if fast_engine() and movegen()=='bitparallel' else None
+def enumerate_restricted(env,*,with_paths=True):
+    return _enumerate(env,False,with_paths) if fast_engine() and movegen()=='bitparallel' else None
+
+
+def landing_key(piece,pos,rotation,last):
+    """Rule-equivalent geometry on one board; conservatively keep T spin classes."""
+    cells=tuple(sorted((pos[0]+dx,pos[1]+dy) for dx,dy in TETROMINOS[piece][rotation]))
+    return cells, bool(piece==1 and last=='rotate')
+
+
+def deduplicate_landings(env,placements):
+    # Called separately for current and hold; never merge those branches.
+    # Different action encodings can have different CNN scores. First witness
+    # wins here, a deliberate approximation to the old policy ranking.
+    unique={}
+    for p,r,last,seq in placements:
+        key=landing_key(env.current_piece,p,r,last)
+        if key not in unique:unique[key]=(p,r,last,seq)
+    return list(unique.values())
 
 
 def set_exact_kernels(enabled):
@@ -227,27 +276,53 @@ def exact_kernels():
     return _exact_kernels and backend() == 'native'
 
 
-def candidate_geometry(env, placements):
-    if not exact_kernels() or not placements:
-        return None
-    board = np.asarray(env.board)
-    if board.ndim != 2 or board.shape[1] != 10 or np.any((board != 0) & (board != 1)):
-        return None
-    board = np.ascontiguousarray(board, dtype=np.uint8)
-    height, width = board.shape
-    if not 4 <= height <= 128 or not 0 <= env.hidden_rows < height:
-        return None
-    shapes = _shapes(env.current_piece)
-    poses = np.asarray([(p[0],p[1],r//90) for p,r,_,_ in placements],dtype=np.int32)
-    count = len(poses)
-    placed = np.empty((count,height,width),dtype=np.uint8)
-    cleared = np.empty_like(placed)
-    stats = np.empty((count,4),dtype=np.int32)
-    status = _library.tetris_candidate_geometry(board,height,env.hidden_rows,shapes,poses,count,placed,cleared,stats)
-    if status != 0:
-        raise RuntimeError(f'Native candidate geometry failed with status {status}')
+def _geometry_impl(data,height,hidden,shape_key,poses):
+    board=np.frombuffer(data,dtype=np.uint8).reshape(height,10)
+    shapes=_shape_array(shape_key)
+    count=len(poses)
+    placed=np.empty((count,height,10),dtype=np.uint8)
+    cleared=np.empty_like(placed)
+    stats=np.empty((count,4),dtype=np.int32)
+    status=_library.tetris_candidate_geometry(board,height,hidden,shapes,
+                np.asarray(poses,dtype=np.int32),count,placed,cleared,stats)
+    if status!=0:raise RuntimeError(f'Native candidate geometry failed with status {status}')
     return placed,cleared,stats
 
+
+@lru_cache(maxsize=256)
+def _cached_geometry(data,height,hidden,shape_key,poses):
+    result=_geometry_impl(data,height,hidden,shape_key,poses)
+    for array in result:array.flags.writeable=False
+    return result
+
+
+def clear_geometry_cache():
+    _cached_geometry.cache_clear()
+
+
+def geometry_cache_info():
+    return _cached_geometry.cache_info()
+
+
+def candidate_geometry(env, placements):
+    if not exact_kernels() or not placements:return None
+    board=np.asarray(env.board)
+    if board.ndim!=2 or board.shape[1]!=10 or np.any((board!=0)&(board!=1)):return None
+    board=np.ascontiguousarray(board,dtype=np.uint8)
+    height=len(board)
+    if not 4<=height<=128 or not 0<=env.hidden_rows<height:return None
+    poses=tuple((p[0],p[1],r//90) for p,r,_,_ in placements)
+    args=(board.tobytes(),height,env.hidden_rows,_shape_key(env.current_piece))
+    if not v12_enabled('geometry') or height!=22 or len(poses)>512:
+        return _geometry_impl(*args,poses)
+    # Geometry is independent of queue, hold history, rules, and RNG.
+    # Sort unique poses so different path orders/subsets can share exact work.
+    unique=tuple(sorted(set(poses)))
+    geometry=_cached_geometry(*args,unique)
+    if poses==unique:return geometry
+    by_pose={pose:i for i,pose in enumerate(unique)}
+    indices=[by_pose[pose] for pose in poses]
+    return tuple(array[indices] for array in geometry)
 
 def replay_landing(env, sequence):
     if not exact_kernels() or not sequence or any(k not in ('a','d','s','q','e',' ') for k in sequence):
