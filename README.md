@@ -404,3 +404,7 @@ Retain only the chosen action's reachable lookahead, discard invalid branches as
 ### V1.4 frozen MCTS distillation
 
 Direct search supervision from the frozen native MCTS champion, reusable public-state dataset for later policy/value training, disjoint whole-game splits and masked greedy validation. See [protocol and run commands](docs/mcts_distill.md).
+
+### V2 preliminary dynamic policy/value network
+
+Reflection-canonical pre-move state encoding, native legal move list, one shared CNN evaluation per state, transplanted champion trunks and separate policy/value heads. Bootstrap from V1.4's teacher bank; see [V2 protocol](docs/dynamic_policy_v2.md). Experimental separate loader; policy-guided native MCTS and self-play are later work.

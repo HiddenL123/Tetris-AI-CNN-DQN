@@ -154,22 +154,23 @@ def encode_state(board,state):
 
 def encode_actions(board,state,actions):
     """17 features and four cell indices per exact engine action."""
-    b=np.asarray(board);features=[];cells=[];seen=set()
-    for pos,r,hold,last in actions:
-        x,y=map(int,pos);r=int(r);hold=bool(hold);lc=last_class(last)
-        if hold and state['hold_used']:raise ValueError('Illegal hold in action list')
-        piece=placed_piece(state,hold)
-        key=(x,y,r,hold,lc)
-        if key in seen:raise ValueError('Duplicate encoded engine action')
-        seen.add(key)
-        occupied=sorted((y+dy,x+dx) for dx,dy in TETROMINOS[piece][r])
-        if any(not(0<=a<22 and 0<=c<10) or b[a,c] for a,c in occupied):
-            raise ValueError(f'Invalid occupied cells for action {key}')
-        cells.append([a*10+c for a,c in occupied])
-        features.append([x/10,y/22]+[float(r==i*90) for i in range(4)]+[float(hold)]
-                        +[float(lc==i) for i in range(3)]+[float(piece==i) for i in range(7)])
-    return (np.asarray(features,np.float32).reshape(-1,ACTION_FEATURES),
-            np.asarray(cells,np.int64).reshape(-1,4))
+    if not actions:return np.empty((0,ACTION_FEATURES),np.float32),np.empty((0,4),np.int64)
+    raw=np.asarray([(int(pos[0]),int(pos[1]),int(r),int(bool(h)),last_class(last))
+                    for pos,r,h,last in actions],np.int64)
+    if len(set(map(tuple,raw)))!=len(raw):raise ValueError('Duplicate encoded engine action')
+    if not np.isin(raw[:,2],(0,90,180,270)).all():raise ValueError('Invalid action rotation')
+    hold=raw[:,3].astype(bool)
+    if state['hold_used'] and hold.any():raise ValueError('Illegal hold in action list')
+    piece=np.where(hold,placed_piece(state,True),state['current'])
+    r=raw[:,2]//90
+    occupied=CELL_OFFSETS[piece,r]+raw[:,None,:2]
+    x=occupied[:,:,0];y=occupied[:,:,1]
+    if not ((0<=x)&(x<10)&(0<=y)&(y<22)).all() or np.asarray(board)[y,x].any():
+        raise ValueError('Action cells out of bounds or occupied')
+    cells=np.sort(y*10+x,axis=1)
+    features=np.concatenate((raw[:,:2]/np.array([10.,22.]),np.eye(4)[r],raw[:,3:4],
+                             np.eye(3)[raw[:,4]],np.eye(7)[piece]),axis=1).astype(np.float32)
+    return features,cells
 
 
 def encode_position(board,state,actions,canonicalize=True):

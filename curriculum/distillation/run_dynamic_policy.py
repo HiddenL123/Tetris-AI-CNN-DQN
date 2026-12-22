@@ -70,9 +70,10 @@ def metrics(model,examples,device,batch):
         x,lengths=pack_batch([e[0] for e in es],device)
         logits,values=model(*x)
         vs=values.cpu().numpy()
-        for logit,v,e in zip(logits.split(lengths),vs,es):
+        ls=np.split(logits.cpu().numpy(),np.cumsum(lengths)[:-1])
+        for logit,v,e in zip(ls,vs,es):
             _,p,target,roots,scores,teacher=e
-            lp=logit.log_softmax(0).cpu().numpy()
+            centered=logit-logit.max();lp=centered-np.log(np.exp(centered).sum())
             ce-=float(np.dot(p,lp));mae+=abs(float(v)-target)
             choice=int(lp.argmax());agreement+=choice==teacher
             regret+=float(scores.max()-scores[lp[roots].argmax()])
