@@ -503,6 +503,8 @@ def run(args):
     print('PLAYBACK ENABLED' if args.play else 'READ ONLY: no keyboard input will be sent',flush=True)
     if config['practice_garbage']:
         print('Verified garbage insertion enabled for permitted local built-in-bot practice only. Public rooms are not supported.',flush=True)
+    from tetris_ai import native_search
+    trace('engine_config',**native_search.engine_config())
     trace('practice_options',practice_garbage=config['practice_garbage'],search_mode='soft_drop_enabled' if config['allow_soft_drop'] else 'hard_drop_only',capture_backend=getattr(args,'capture_backend','pillow'))
     print(f'Pace ceiling: {args.pps:g} pieces/s; observation delay: {args.reaction_ms:g} ms +/-{args.timing_jitter:.0%}. No catch-up bursts.',flush=True)
     if start_on_focus:
@@ -666,6 +668,7 @@ def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.set_defaults(stop=None,report=None)
     p.add_argument('--client',choices=CLIENTS,default='jstris')
+    p.add_argument('--engine',choices=('fast','reference'),help='Shared native engine profile (default fast)')
     p.add_argument('--search-mode',choices=('greedy','mcts','adaptive'),default='greedy')
     p.add_argument('--search-depth',type=int,choices=range(1,8),default=7)
     p.add_argument('--search-budget-ms',type=float,default=250.)
@@ -697,6 +700,10 @@ def parser():
 
 
 def dispatch(args):
+    from tetris_ai import native_search
+    if getattr(args,'engine',None) is not None:native_search.set_engine(args.engine)
+    if getattr(args,'engine',None)=='fast':native_search.set_backend('native')
+    print('ENGINE',native_search.engine_config(),flush=True)
     if args.config is None:
         from external_clients.client_paths import calibration_path
         args.config=calibration_path(args.client)

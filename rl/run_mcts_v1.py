@@ -12,6 +12,7 @@ def main():
     p.add_argument('--steps',type=int,default=50000)
     p.add_argument('--device',choices=['cpu','cuda'],default='cuda')
     p.add_argument('--backend',choices=['auto','native','python'],default='native')
+    p.add_argument('--engine',choices=['fast','reference'],default=None)
     p.add_argument('--fraction',type=float,default=.05)
     p.add_argument('--depth',type=int,default=7)
     p.add_argument('--roots',type=int,default=3)
@@ -31,7 +32,7 @@ def main():
     a=p.parse_args()
     if not 0<a.fraction<=1 or not 0<=a.opponent_probability<=1 or not 1<=a.depth<=7 or min(a.roots,a.scenarios,a.simulations,a.batch_size,a.steps,a.save_every,a.warmup,a.memory,a.train_batch,a.eval_cap)<1 or a.eval_every<0:p.error('Invalid V1 budget')
     args=parser().parse_args([])
-    args.steps=a.steps;args.seed=a.seed;args.device=a.device;args.threads=1;args.search_backend=a.backend
+    args.steps=a.steps;args.seed=a.seed;args.device=a.device;args.threads=1;args.search_backend=a.backend;args.search_engine=a.engine
     args.output=a.output;args.memory=a.memory;args.warmup=a.warmup;args.batch_size=a.train_batch
     args.teacher_probability=0.;args.self_play_every=0;args.self_play_probability=0.
     args.vary_rules=True;args.save_every=a.save_every;args.eval_every=a.eval_every;args.eval_max_pieces=a.eval_cap

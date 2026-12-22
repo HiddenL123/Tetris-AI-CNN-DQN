@@ -70,6 +70,7 @@ def main():
     parser.add_argument('--seeds',type=int,default=2,help='Matched seeds per matchup (default 2, 96 games)')
     parser.add_argument('--device',choices=['cpu','cuda'],default='cpu')
     parser.add_argument('--threads',type=int,default=2)
+    parser.add_argument('--engine',choices=['fast','reference'],default=None)
     parser.add_argument('--output',type=Path,help='Resumable directory, defaults under logs/frozen-elo')
     parser.add_argument('--plan-only',action='store_true',help='Verify hashes and print schedule without playing')
     args = parser.parse_args()
@@ -92,7 +93,9 @@ def main():
     from tetris_ai import native_search
     from tetris_ai.model import load_multiplayer_weights
     torch.set_num_threads(args.threads)
+    if args.engine is not None:native_search.set_engine(args.engine)
     protocol['backend'] = native_search.backend()
+    protocol['engine_config'] = native_search.engine_config()
     out.mkdir(parents=True,exist_ok=True)
     with writer_lock(out/'evaluation.lock'):
         path = out/'protocol.json'
