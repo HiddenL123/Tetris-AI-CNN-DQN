@@ -1,5 +1,7 @@
 """Two-board versus simulator with explicit, placement-clock garbage timing."""
 from dataclasses import dataclass
+import copy
+from . import native_search
 import random
 import numpy as np
 from .env import AdvEnv
@@ -46,6 +48,21 @@ class VersusBoard(AdvEnv):
         self.placement_rate = 1.
         return super().reset()
 
+    def clone_for_search(self):
+        """Lightweight branch copy of the mutable gameplay fields."""
+        if type(self) is not VersusBoard:
+            return copy.deepcopy(self)
+        child=copy.copy(self)
+        child.board=[row[:] for row in self.board]
+        child.queue=list(self.queue);child.bag=list(self.bag)
+        child.current_pos=list(self.current_pos);child.garbage_queue=list(self.garbage_queue)
+        child.pending=[Packet(p.lines,p.due) for p in self.pending]
+        if hasattr(self,'garbage_origin'):child.garbage_origin=list(self.garbage_origin)
+        # One transition consumes at most two pieces. Clone the RNG if a
+        # refill could occur; sampled search bags always contain enough pieces.
+        if len(self.bag)<2:child.piece_rng=copy.copy(self.piece_rng)
+        return child
+
     def _clear_lines(self, board, last_move="Default", action=None):
         pos, rot, piece = (self.current_pos,self.current_rotation,self.current_piece) if action is None else (action[:2],action[2],action[3])
         spin = self.check_t_spin(board,pos,rot,piece,last_move)
@@ -55,6 +72,25 @@ class VersusBoard(AdvEnv):
         return lines, damage, cleared
 
     def _new_round(self, piece_fall=False, scoring=True):
+        if piece_fall and type(self) is VersusBoard and not hasattr(self,'garbage_origin'):
+            locked=native_search.lock_geometry(self)
+            if locked is not None:
+                cleared,lines,spin,perfect=locked
+                b2b=self.back_to_back
+                attack=self.rules.attack(lines,spin,self.combo+1,b2b,perfect=lines>0 and perfect)
+                self.board=cleared
+                self.hold_used=False
+                self.lines_cleared+=lines
+                score=1+lines**2*self.BOARD_WIDTH
+                if scoring:
+                    self.score+=score;self.round_score+=score
+                    self.damage_score+=attack;self.round_damage_score+=attack
+                self.last_lines,self.last_attack,self.last_spin=lines,attack,spin
+                self.combo=self.combo+1 if lines else -1
+                self.back_to_back=(b2b+1 if lines==4 or spin!="No" else 0) if lines else b2b
+                self.generated+=attack
+                super()._new_round(False,scoring)
+                return score,attack
         if piece_fall:
             placed = self._add_piece_to_board(self._get_rotated_piece(self.current_rotation),self.current_pos)
             spin = self.check_t_spin(placed,self.current_pos,self.current_rotation,self.current_piece,self.last_move)

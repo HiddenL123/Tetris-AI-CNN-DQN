@@ -54,7 +54,9 @@ class PublicBagTracker:
 
 
 def sampled_board(board,tracker,count,seed):
-    result=copy.deepcopy(board)
+    from . import native_search
+    result=(board.clone_for_search() if native_search.fast_engine() and hasattr(board,'clone_for_search')
+            else copy.deepcopy(board))
     result.board[:result.hidden_rows]=[[0]*result.BOARD_WIDTH for _ in range(result.hidden_rows)]
     result.bag=tracker.sample(count,random.Random(seed))
     result.piece_rng=random.Random(seed)

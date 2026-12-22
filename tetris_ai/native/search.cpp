@@ -12,7 +12,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-EXPORT int tetris_search_abi() { return 3; }
+EXPORT int tetris_search_abi() { return 4; }
 
 struct Node {
     int x, y, rotation, last, depth, parent;
@@ -245,7 +245,7 @@ EXPORT int tetris_enumerate_bitparallel(
     const uint8_t* board, int height, int width, const int32_t* shapes,
     const int32_t* kicks, const int32_t* kick_counts,
     int start_x, int start_y, int start_rotation, int rotate_enabled, int max_depth,
-    int32_t* output, int output_capacity, uint8_t* paths, int path_capacity) noexcept {
+    int soft_drop, int initial_rotate, int32_t* output, int output_capacity, uint8_t* paths, int path_capacity) noexcept {
     constexpr int X=13, Y=64, GROUPS=12;
     using Mask=uint64_t;
     using Grid=std::array<std::array<Mask,X>,GROUPS>;
@@ -282,7 +282,7 @@ EXPORT int tetris_enumerate_bitparallel(
                 bits&=bits-1; f(y);
             }
         };
-        const int sx=start_x+3,sy=start_y+3,sg=start_rotation*3;
+        const int sx=start_x+3,sy=start_y+3,sg=start_rotation*3+(soft_drop?0:(initial_rotate?2:1));
         if(!(valid[start_rotation][sx]&(Mask(1)<<sy)))return -1;
         Grid seen{},layer{};
         std::vector<int> parent(GROUPS*X*Y,-2);
@@ -308,18 +308,19 @@ EXPORT int tetris_enumerate_bitparallel(
             bool any=false;
             for(auto& group:layer)for(Mask m:group)any|=(m!=0);
             if(!any)break;
-            // Close all zero-cost soft drops before taking paid edges.
-            Grid wave=layer;
-            for(;;){
-                Grid down{};bool changed=false;
-                for(int g=0;g<GROUPS;++g)for(int x=0;x<X;++x){
-                    if(!wave[g][x])continue;
-                    int dg=g%3==0?g+1:g;
-                    changed|=add(down,dg,x,(wave[g][x]<<1)&valid[g/3][x],g,x,1,'s');
+            // Parallel prefix propagation through collision-free corridors.
+            if(soft_drop){
+                if(layer[sg][sx] && sg%3==0)
+                    add(layer,sg+1,sx,(layer[sg][sx]<<1)&valid[sg/3][sx],sg,sx,1,'s');
+                for(int g=0;g<GROUPS;++g)if(g%3!=0)for(int x=0;x<X;++x){
+                    Mask m=layer[g][x];if(!m)continue;
+                    Mask corridor=valid[g/3][x];
+                    for(int d=1;d<64;d*=2){
+                        m|=(m<<d)&corridor;
+                        corridor&=corridor<<d;
+                    }
+                    add(layer,g,x,m,g,x,1,'s');
                 }
-                if(!changed)break;
-                for(int g=0;g<GROUPS;++g)for(int x=0;x<X;++x)layer[g][x]|=down[g][x];
-                wave=down;
             }
             if(cost==max_depth)break;
             Grid next{};
@@ -357,21 +358,122 @@ EXPORT int tetris_enumerate_bitparallel(
         int landing=sy;
         while(landing+1<Y&&(valid[start_rotation][sx]&(Mask(1)<<(landing+1))))++landing;
         std::vector<uint8_t> seq{' '};
-        if(!emit(sx,landing,start_rotation,1,seq))return -2;
+        const int initial_last=soft_drop?1:sg%3;
+        if(!emit(sx,landing,start_rotation,initial_last,seq))return -2;
+        Grid emitted{};
+        emitted[start_rotation*3+initial_last][sx]|=Mask(1)<<landing;
         bool failed=false;
         for(int g=0;g<GROUPS;++g)for(int x=0;x<X;++x){
-            Mask grounded=seen[g][x]&~(valid[g/3][x]>>1);
+            Mask grounded=soft_drop?(seen[g][x]&~(valid[g/3][x]>>1)):seen[g][x];
             each_bit(grounded,[&](int y){
-                if(failed||(g==sg+1&&x==sx&&y==landing))return;
+                if(failed)return;
+                int dest=y;
+                if(!soft_drop)while(dest+1<Y&&(valid[g/3][x]&(Mask(1)<<(dest+1))))++dest;
+                if(emitted[g][x]&(Mask(1)<<dest))return;
+                emitted[g][x]|=Mask(1)<<dest;
                 seq.clear();
                 int p=id(g,x,y);
                 while(parent[p]>=0){seq.push_back(command[p]);p=parent[p];}
                 std::reverse(seq.begin(),seq.end());
                 while(!seq.empty()&&seq.back()=='s')seq.pop_back();
                 seq.push_back(' ');
-                if(!emit(x,y,g/3,g%3,seq))failed=true;
+                if(!emit(x,dest,g/3,g%3,seq))failed=true;
             });
         }
         return failed?-2:count;
     }catch(...){return -3;}
+}
+
+
+// One legal grounded lock on a compact bitboard. Python owns attack rules.
+EXPORT int tetris_lock_geometry(
+    const uint8_t* board,int height,const int32_t* shape,int x,int y,
+    int t_piece,int rotated,const int32_t* corners,uint8_t* output,int32_t* stats) noexcept {
+    if(!board||!shape||!corners||!output||!stats||height<4||height>60||
+       x< -3||x>=10||y< -3||y>=height)return -1;
+    constexpr uint16_t full=1023;
+    uint16_t rows[60]={},rest[60]={};
+    for(int j=0;j<height;++j)for(int k=0;k<10;++k){
+        if(board[j*10+k]>1)return -1;
+        if(board[j*10+k])rows[j]|=uint16_t(1u<<k);
+    }
+    auto valid=[&](int yy){
+        for(int k=0;k<4;++k){
+            if(shape[k*2]<0||shape[k*2]>3||shape[k*2+1]<0||shape[k*2+1]>3)return false;
+            int bx=x+shape[k*2],by=yy+shape[k*2+1];
+            if(bx<0||bx>=10||by<0||by>=height||(rows[by]&(1u<<bx)))return false;
+        }
+        return true;
+    };
+    if(!valid(y)||valid(y+1))return -1;
+    for(int k=0;k<4;++k)rows[y+shape[k*2+1]]|=uint16_t(1u<<(x+shape[k*2]));
+    int spin=0;
+    if(t_piece&&rotated){
+        int occupied=0,front=0;
+        for(int k=0;k<4;++k){
+            if(corners[k*2]<0||corners[k*2]>3||corners[k*2+1]<0||corners[k*2+1]>3)return -1;
+            int bx=x+corners[k*2],by=y+corners[k*2+1];
+            if(bx<0||bx>=10||by<0||by>=height||(rows[by]&(1u<<bx))){
+                ++occupied;if(k<2)++front;
+            }
+        }
+        if(occupied>=3)spin=front==2?2:1;
+    }
+    int dst=height-1;bool empty=true;
+    for(int j=height-1;j>=0;--j)if(rows[j]!=full){
+        rest[dst--]=rows[j];empty&=rows[j]==0;
+    }
+    for(int j=0;j<height;++j)for(int k=0;k<10;++k)
+        output[j*10+k]=uint8_t((rest[j]>>k)&1u);
+    stats[0]=dst+1;stats[1]=spin;stats[2]=empty;
+    return 0;
+}
+
+// SplitMix64 with rejection sampling for unbiased garbage hole columns.
+static uint64_t next_random(uint64_t& state){
+    uint64_t z=(state+=UINT64_C(0x9e3779b97f4a7c15));
+    z=(z^(z>>30))*UINT64_C(0xbf58476d1ce4e5b9);
+    z=(z^(z>>27))*UINT64_C(0x94d049bb133111eb);
+    return z^(z>>31);
+}
+static int hole_random(uint64_t& state){
+    uint64_t x;
+    do{x=next_random(state);}while(x<6);
+    return static_cast<int>(x%10);
+}
+EXPORT int tetris_search_garbage(
+    uint8_t* board,int height,int32_t* pending,const double* due,int count,
+    int attack,int lines,int block,int cap,double clock,double messiness,
+    uint64_t* rng,int32_t* stats) noexcept {
+    if(!board||!pending||!due||!rng||!stats||height<4||height>60||
+       count<0||attack<0||cap<0||cap>60||messiness<0.||messiness>1.)return -1;
+    uint16_t rows[60]={};
+    for(int y=0;y<height;++y)for(int x=0;x<10;++x){
+        if(board[y*10+x]>1)return -1;
+        if(board[y*10+x])rows[y]|=uint16_t(1u<<x);
+    }
+    for(int i=0;i<count;++i)if(pending[i]<0)return -1;
+    int outgoing=attack,cancelled=0,received=0,overflow=0;
+    for(int i=0;i<count;++i){
+        int n=std::min(outgoing,pending[i]);
+        outgoing-=n;pending[i]-=n;cancelled+=n;
+    }
+    if(!(lines&&block)){
+        for(int i=0;i<count&&cap>0;++i){
+            if(!pending[i]||due[i]>clock)continue;
+            int n=std::min(cap,pending[i]);cap-=n;pending[i]-=n;
+            int hole=hole_random(*rng);
+            for(int j=0;j<n;++j){
+                if(j && (next_random(*rng)>>11)*(1.0/9007199254740992.0)<messiness)
+                    hole=hole_random(*rng);
+                overflow|=rows[0]!=0;
+                std::move(rows+1,rows+height,rows);
+                rows[height-1]=uint16_t(1023u^(1u<<hole));
+            }
+            received+=n;
+        }
+    }
+    for(int y=0;y<height;++y)for(int x=0;x<10;++x)board[y*10+x]=uint8_t((rows[y]>>x)&1u);
+    stats[0]=outgoing;stats[1]=cancelled;stats[2]=received;stats[3]=overflow;
+    return 0;
 }

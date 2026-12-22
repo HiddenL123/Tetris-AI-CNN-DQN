@@ -14,6 +14,7 @@ from collections import OrderedDict
 import numpy as np
 
 from .bag_search import blind_states, sampled_board
+from . import native_search
 
 GAMMA=.99
 
@@ -58,6 +59,7 @@ class Search:
         self.model=model;self.device=device;self.temperature=temperature
         self.exploration=exploration;self.k=k;self.alpha=alpha;self.deadline=deadline
         self.expanded=0;self.predictions=0
+        self.fast=native_search.fast_engine()
         self.batch_size=batch_size;self.cache=cache;self.guard=guard;self.allow_soft_drop=allow_soft_drop
         self.timings=dict(candidate_ms=0.,inference_ms=0.,simulation_ms=0.,cache_hits=0,evaluated_candidates=0)
 
@@ -124,22 +126,41 @@ class Search:
         self.check()
         action,(_,sequence)=entry if entry is not None else node.entries[i]
         started=time.perf_counter()
-        board=copy.deepcopy(node.board)
-        rng=random.Random();rng.setstate(node.rng_state)
+        board=(node.board.clone_for_search() if self.fast and hasattr(node.board,'clone_for_search')
+               else copy.deepcopy(node.board))
         try:
-            board.play_moves(action,move_seq=sequence,mode='realistic')
-        except RuntimeError:
+            if self.fast and entry is None:
+                # Internal candidates were generated on exactly this board.
+                # Root actions still replay their legal movement witnesses.
+                if action[2]:board.hold_piece()
+                if not board.game_over:
+                    board.current_pos=list(action[0]);board.current_rotation=action[1]
+                    if action[3]=='rotate':board.last_move='rotate'
+                    elif any(k in ('a','d','q','e') for k in sequence):board.last_move='move'
+                    if not board.is_valid_position(board._get_rotated_piece(board.current_rotation),board.current_pos):
+                        raise RuntimeError('Invalid internal landing')
+                    board.hard_drop(board.current_pos,board.current_rotation)
+            else:
+                board.play_moves(action,move_seq=sequence,mode='realistic')
+        except (RuntimeError,ValueError):
             # A hidden-row discrepancy can invalidate a live action in the
             # public simulation. Treat it as a failed sampled continuation.
             self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
             edge=Edge(None,-10.);node.children[i]=edge;self.expanded+=1
             return edge
         board.clock+=1/board.placement_rate
-        board.resolve_garbage(rng)
+        if self.fast:
+            state=native_search.search_garbage(board,node.rng_state)
+            if state is None:
+                rng=random.Random(node.rng_state);board.resolve_garbage(rng)
+                state=rng.getrandbits(64)
+        else:
+            rng=random.Random(0);rng.setstate(node.rng_state)
+            board.resolve_garbage(rng);state=rng.getstate()
         if board.observation_version==5:board.next_lock_clock=board.clock+1/board.placement_rate
         reward=min(1.,.05*board.last_sent+.025*board.last_cancelled)-10*board.game_over
         self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
-        edge=Edge(Node(board,rng.getstate()),float(reward))
+        edge=Edge(Node(board,state),float(reward))
         node.children[i]=edge;self.expanded+=1
         return edge
 
@@ -236,6 +257,7 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     if not entries or tracker.queue!=list(board.queue):raise ValueError('No legal entries or stale public tracker')
     started=time.perf_counter()
     # Always obtain a legal greedy fallback, even when the budget is tiny.
+    if cache is None and native_search.fast_engine():cache=EvaluationCache(128)
     search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None,batch_size,cache,guard,allow_soft_drop)
     q=search.predict(entries);baseline=int(q.argmax())
     roots=np.argsort(-q,kind='stable')[:root_width].tolist()
@@ -246,7 +268,7 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
         for s in range(scenarios):
             search.check()
             sim=sampled_board(board,tracker,2*(depth+2)+7,seed+s)
-            state=random.Random(seed+s+90000).getstate()
+            state=((seed+s+90000)&((1<<64)-1) if search.fast else random.Random(seed+s+90000).getstate())
             for i in roots:
                 trees[i,s]=Node(sim,state)
                 results[i,s]=[]

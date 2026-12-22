@@ -71,7 +71,8 @@ class intEnv(DQNEnv):
         """
         if future_props is None:
             future_props = self._get_future_props()
-        placements = native_search.enumerate_placements(self) if allow_soft_drop else None
+        placements = (native_search.enumerate_placements(self) if allow_soft_drop
+                      else native_search.enumerate_restricted(self))
         if placements is not None:
             states = {}
             piece_id = self.current_piece
@@ -223,7 +224,8 @@ class AdvEnv(intEnv):
         options = {} if allow_soft_drop else {'allow_soft_drop': False}
         states = {(pos, rot, False, last): value for (pos, rot, last), value in super().get_next_states(**options).items()}
         if include_hold and not self.hold_used:
-            held = copy.deepcopy(self)
+            held = (self.clone_for_search() if native_search.fast_engine() and hasattr(self,'clone_for_search')
+                    else copy.deepcopy(self))
             rng = random.getstate()
             try:
                 held.hold_piece()
