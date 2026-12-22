@@ -15,6 +15,7 @@ import numpy as np
 
 from .bag_search import blind_states, sampled_board
 from . import native_search
+from .multiplayer import VersusBoard
 
 GAMMA=.99
 
@@ -60,8 +61,12 @@ class Search:
         self.exploration=exploration;self.k=k;self.alpha=alpha;self.deadline=deadline
         self.expanded=0;self.predictions=0
         self.fast=native_search.fast_engine()
+        self.precision=native_search.mcts_precision()
+        if self.precision=='fp16' and str(device).split(':')[0]!='cuda':
+            raise ValueError('FP16 MCTS inference requires a CUDA device')
         self.batch_size=batch_size;self.cache=cache;self.guard=guard;self.allow_soft_drop=allow_soft_drop
-        self.timings=dict(candidate_ms=0.,inference_ms=0.,simulation_ms=0.,cache_hits=0,evaluated_candidates=0)
+        self.timings=dict(candidate_ms=0.,inference_ms=0.,simulation_ms=0.,cache_hits=0,evaluated_candidates=0,
+                          cache_ms=0.,pathless_candidates=0,root_duplicates=0)
 
     def check(self):
         if self.guard is not None:self.guard()
@@ -71,7 +76,13 @@ class Search:
         self.check()
         states=blind_states([v[0] for _,v in entries])
         started=time.perf_counter()
-        q=np.asarray(self.model.batch_predict(states,self.device),dtype=float).reshape(-1)
+        if self.precision=='fp16':
+            import torch
+            with torch.inference_mode(),torch.autocast(device_type='cuda',dtype=torch.float16):
+                values=self.model.batch_predict(states,self.device)
+        else:
+            values=self.model.batch_predict(states,self.device)
+        q=np.asarray(values,dtype=float).reshape(-1)
         self.timings['inference_ms']+=(time.perf_counter()-started)*1000.
         self.timings['evaluated_candidates']+=len(states)
         self.predictions+=1
@@ -88,14 +99,22 @@ class Search:
             if node.entries is not None or id(node) in seen:continue
             seen.add(id(node));self.check()
             started=time.perf_counter()
-            node.entries=list(node.board.get_next_states(allow_soft_drop=self.allow_soft_drop).items())
+            options=dict(allow_soft_drop=self.allow_soft_drop)
+            if self.fast and type(node.board) is VersusBoard and (
+                native_search.v12_enabled('paths') or native_search.v12_enabled('dedup')):
+                options['search_only']=True
+            node.entries=list(node.board.get_next_states(**options).items())
+            self.timings['pathless_candidates']+=sum(v[1] is None for _,v in node.entries)
             self.timings['candidate_ms']+=(time.perf_counter()-started)*1000.
             if not node.entries:continue
             key=None
             if self.cache is not None:
                 # Complete ordered masked candidate input, not just the board.
-                key=tuple(np.asarray(part,dtype=np.float32).tobytes() for part in zip(*blind_states([v[0] for _,v in node.entries])))
+                cache_start=time.perf_counter()
+                key=(self.precision,)+tuple(np.asarray(part,dtype=np.float32).tobytes()
+                        for part in zip(*blind_states([v[0] for _,v in node.entries])))
                 cached=self.cache.get(key)
+                self.timings['cache_ms']+=(time.perf_counter()-cache_start)*1000.
                 if cached is not None:
                     self.timings['cache_hits']+=1
                     self.assign(node,cached)
@@ -142,11 +161,14 @@ class Search:
                 if not board.game_over:
                     board.current_pos=list(action[0]);board.current_rotation=action[1]
                     if action[3]=='rotate':board.last_move='rotate'
+                    elif sequence is None:
+                        board.last_move='move' if action[3]=='other' else None
                     elif any(k in ('a','d','q','e') for k in sequence):board.last_move='move'
                     if not board.is_valid_position(board._get_rotated_piece(board.current_rotation),board.current_pos):
                         raise RuntimeError('Invalid internal landing')
                     board.hard_drop(board.current_pos,board.current_rotation)
             else:
+                if sequence is None:raise RuntimeError('Root action has no executable movement witness')
                 board.play_moves(action,move_seq=sequence,mode='realistic')
         except (RuntimeError,ValueError):
             # A hidden-row discrepancy can invalidate a live action in the
@@ -245,6 +267,27 @@ class EvaluationCache:
     def clear(self):self.data.clear()
 
 
+def distinct_roots(board,entries,q,count):
+    """Highest-Q representative per equivalent landing; preserve original indices.
+    Hold choice and T-spin eligibility must match. Do not merge root witnesses
+    when hidden cells or prior rotation could affect realistic public replay.
+    """
+    ordered=np.argsort(-q,kind='stable').tolist()
+    if not native_search.v12_enabled('dedup') or any(any(r) for r in board.board[:board.hidden_rows]) or board.last_move=='rotate':
+        return ordered[:count],0
+    result=[];seen=set();duplicates=0
+    for i in ordered:
+        pos,rot,hold,last=entries[i][0]
+        piece=(board.held_piece if board.held_piece!=-1 else board.queue[0]) if hold else board.current_piece
+        key=(hold,piece,native_search.landing_key(piece,pos,rot,last))
+        if key in seen:
+            duplicates+=1
+            continue
+        seen.add(key);result.append(i)
+        if len(result)==count:break
+    return result,duplicates
+
+
 def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenarios=2,
            seed=0,*,simulations=4,exploration=.8,temperature=.15,widen_k=2.,widen_alpha=.5,
            time_limit_ms=None,root_backup='max',batch_size=0,cache=None,guard=None,allow_soft_drop=True):
@@ -262,11 +305,12 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     if time_limit_ms is not None and (not math.isfinite(time_limit_ms) or time_limit_ms<=0):raise ValueError('Invalid time budget')
     if not entries or tracker.queue!=list(board.queue):raise ValueError('No legal entries or stale public tracker')
     started=time.perf_counter()
+    geometry_before=native_search.geometry_cache_info()
     # Always obtain a legal greedy fallback, even when the budget is tiny.
     if cache is None and native_search.fast_engine():cache=EvaluationCache(128)
     search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None,batch_size,cache,guard,allow_soft_drop)
     q=search.predict(entries);baseline=int(q.argmax())
-    roots=np.argsort(-q,kind='stable')[:root_width].tolist()
+    roots,search.timings['root_duplicates']=distinct_roots(board,entries,q,root_width)
     deadline=None if time_limit_ms is None else started+time_limit_ms/1000.
     search.deadline=deadline
     trees={};results={};complete=0
@@ -294,7 +338,10 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
             details.append(dict(index=int(i),scenario_best=best,scenario_values=values))
         selected=int(roots[int(np.argmax(scores))])
     else:selected=baseline
+    geometry_after=native_search.geometry_cache_info()
     return selected,dict(method='mcts',baseline=baseline,roots=[int(i) for i in roots],
+        geometry_cache_hits=geometry_after.hits-geometry_before.hits,
+        geometry_cache_misses=geometry_after.misses-geometry_before.misses,
         scores=scores,root_details=details,expanded=search.expanded,predictions=search.predictions,
         depth=depth,scenarios=scenarios,completed_rounds=complete,requested_rounds=simulations,
         completed_rollouts=complete*len(roots)*scenarios,selected_q=float(q[selected]),
