@@ -43,6 +43,9 @@ FULL_ARMS={
     'full-no-graph':(True,False),
     'hybrid-no-graph':(False,False),
 }
+REROOT_ARMS=('full','reroot','decision')
+REROOT_COUNTS=('reroot_matches','reroot_nodes','reroot_inputs','reroot_q_hits',
+               'reroot_edges','reroot_visits','retained_nodes','retained_bytes')
 TIMES=('candidate_ms','inference_ms','simulation_ms','cache_ms')
 COUNTS=('evaluated_candidates','expanded','predictions','cache_hits','root_duplicates',
         'pathless_candidates','geometry_cache_hits','geometry_cache_misses','completed_rollouts',
@@ -51,8 +54,13 @@ COUNTS=('evaluated_candidates','expanded','predictions','cache_hits','root_dupli
 
 
 def select_arm(name,version=12):
-    native.configure_packed(False);native.configure_arena(False);native.configure_full(False)
-    if version==15:
+    native.configure_packed(False);native.configure_arena(False);native.configure_full(False);native.configure_reroot(False)
+    if version==16:
+        if name not in REROOT_ARMS:raise ValueError('Unknown reroot arm')
+        native.configure_packed(True);native.configure_arena(True);native.configure_full(True)
+        native.configure_v12(native.V12_FEATURES,'fp32');native.configure_v13(native.V13_FEATURES)
+        native.configure_reroot(name=='reroot')
+    elif version==15:
         full,graph=FULL_ARMS[name]
         native.configure_packed(True);native.configure_arena(True);native.configure_full(full)
         native.configure_v12(native.V12_FEATURES,'fp32')
@@ -79,7 +87,7 @@ def equivalent(board,a,b):
     return key(a)==key(b)
 
 
-def report(rows,arms,baseline_name='v11'):
+def report(rows,arms,baseline_name='v11',extra_counts=()):
     baseline=[r['arms'][baseline_name] for r in rows]
     base=statistics.mean(r['total_ms'] for r in baseline)
     result={}
@@ -92,14 +100,15 @@ def report(rows,arms,baseline_name='v11'):
             same_action=sum(r['same_action'] for r in records)/n,
             equivalent_action=sum(r['equivalent_action'] for r in records)/n,
             mean_stages={k:statistics.mean(r[k] for r in records) for k in (*TIMES,'root_ms','other_ms')},
-            mean_counts={k:statistics.mean(r[k] for r in records) for k in COUNTS})
+            mean_counts={k:statistics.mean(r[k] for r in records) for k in (*COUNTS,*extra_counts)})
     return result
 
 
 def main(version=12):
-    baseline_name='native' if version==15 else 'v13' if version==14 else 'v12' if version==13 else 'v11'
-    choices=list(FULL_ARMS) if version==15 else list(NATIVE_ARMS) if version==14 else ['v12',*V13_ARMS] if version==13 else list(ARMS)
-    defaults=['native','full'] if version==15 else ['v13','packed','native'] if version==14 else ['v12','v13','v13-no-graph'] if version==13 else ['v11','v12','fp16']
+    baseline_name='full' if version==16 else 'native' if version==15 else 'v13' if version==14 else 'v12' if version==13 else 'v11'
+    choices=list(REROOT_ARMS) if version==16 else list(FULL_ARMS) if version==15 else list(NATIVE_ARMS) if version==14 else ['v12',*V13_ARMS] if version==13 else list(ARMS)
+    defaults=list(REROOT_ARMS) if version==16 else ['native','full'] if version==15 else ['v13','packed','native'] if version==14 else ['v12','v13','v13-no-graph'] if version==13 else ['v11','v12','fp16']
+    extra_counts=REROOT_COUNTS if version==16 else ()
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model',default='best_models/opens_recovery_20000/model.pth')
     p.add_argument('--output',type=Path,default=Path(f'logs/mcts-v{version}-benchmark.json'))
@@ -116,8 +125,12 @@ def main(version=12):
     p.add_argument('--batch-size',type=int,default=256)
     p.add_argument('--threads',type=int,default=1)
     p.add_argument('--coverage',action='store_true',help='Measure distinct sampled states, public states and boards (adds profiling overhead)')
+    if version==16:p.add_argument('--follow-arm',choices=choices,default='reroot',help='Arm whose action advances the shared trajectory')
     a=p.parse_args()
-    original_full=native._full_mode=='1'
+    original_full=native._full_mode=='1';original_reroot=native._reroot_mode=='1'
+    follow=getattr(a,'follow_arm',baseline_name)
+    if version==16 and not a.session:p.error('Reroot comparison requires --session')
+    if follow not in a.arms:p.error('Follow arm must be included in --arms')
     if a.output.exists() or min(a.positions,a.depth,a.root_width,a.scenarios,a.simulations,a.threads)<1 or a.depth>14 or a.batch_size<0:
         p.error('Invalid counts or output already exists')
     if len(a.arms)!=len(set(a.arms)) or baseline_name not in a.arms:p.error(f'Unique arms including {baseline_name} required')
@@ -136,7 +149,7 @@ def main(version=12):
     env,tracker=new_match(a.seed)
     session_caches={}
     def arm_cache(arm):
-        if a.session and (version>=14 or 'persistent' in V13_ARMS.get(arm,())):
+        if a.session and not (version==16 and arm=='decision') and (version>=14 or 'persistent' in V13_ARMS.get(arm,())):
             if arm not in session_caches:session_caches[arm]=EvaluationCache(128)
             return session_caches[arm]
         return None
@@ -171,25 +184,26 @@ def main(version=12):
                     arms[arm]=dict(total_ms=total,root_ms=root_ms,
                         other_ms=max(0.,total-root_ms-sum(info[k] for k in TIMES)),
                         selected=str(action),selected_q=info['selected_q'],roots=info['roots'],scores=info['scores'],
-                        root_candidates=len(entries),**{k:info[k] for k in (*TIMES,*COUNTS)})
+                        root_candidates=len(entries),**{k:info[k] for k in (*TIMES,*COUNTS,*extra_counts)})
                 reference,sequence=actions[baseline_name]
                 for arm in a.arms:
                     action=actions[arm][0]
                     arms[arm].update(same_action=action==reference,equivalent_action=equivalent(env.player,action,reference))
                 rows.append(dict(position=i,arms=arms))
-                result['summary']=report(rows,a.arms,baseline_name)
+                result['summary']=report(rows,a.arms,baseline_name,extra_counts)
                 atomic_json(a.output,result)
                 print(f"Position {i+1}/{a.positions}: "+' | '.join(f"{arm} {arms[arm]['total_ms']:.1f} ms" for arm in a.arms),flush=True)
-                select_arm(baseline_name,version)
-                draws=1+int(reference[2] and env.player.held_piece==-1)
-                _,done=env.step(reference,sequence,mode='realistic')
+                select_arm(follow,version)
+                played,witness=actions[follow]
+                draws=1+int(played[2] and env.player.held_piece==-1)
+                _,done=env.step(played,witness,mode='realistic')
                 if not done:tracker.advance(env.player.queue,draws)
         result['complete']=True
         print(json.dumps(result['summary'],indent=2),flush=True)
     finally:
         native.configure_v12(native.V12_FEATURES,'fp32')
         native.configure_v13(native.V13_FEATURES)
-        native.configure_packed(True);native.configure_arena(True);native.configure_full(original_full)
+        native.configure_packed(True);native.configure_arena(True);native.configure_full(original_full);native.configure_reroot(original_reroot)
         native.clear_move_cache();native.clear_geometry_cache()
         atomic_json(a.output,result)
 

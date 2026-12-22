@@ -1,4 +1,4 @@
-"""Thin ABI-7 adapter: native MCTS owns internal game and search algorithms."""
+"""Thin ABI-8 adapter: native MCTS owns internal game and search algorithms."""
 import ctypes as ct
 import time
 from types import SimpleNamespace
@@ -30,7 +30,7 @@ class Config(ct.Structure):
     _fields_=[('shapes',IP),('kicks',IP),('counts',IP),('corners',IP),('attacks',IP),('rule_vec',DP)]
     _fields_ += [(x,ct.c_int) for x in (
         'version scalar_count max_depth soft root_dedup internal_dedup geometry graph qcache persistent coverage '
-        'cap block garbage garbage_total depth root_width scenarios simulations batch backup_mean').split()]
+        'cap block garbage garbage_total depth root_width scenarios simulations batch backup_mean reroot reroot_eligible').split()]
     _fields_ += [(x,D) for x in 'recovery messiness exploration temperature k alpha budget_ms'.split()]
 
 
@@ -39,7 +39,8 @@ class Stats(ct.Structure):
     _fields_ += [(x,ct.c_int) for x in (
         'evaluated_candidates predictions expanded root_duplicates pathless_candidates '
         'sample_hits sample_misses frontier_duplicates graph_hits graph_nodes expansion_hits expansion_misses '
-        'geometry_cache_hits geometry_cache_misses unique_boards unique_public_states unique_sampled_states complete root_count baseline selected').split()]
+        'geometry_cache_hits geometry_cache_misses reroot_matches reroot_nodes reroot_inputs reroot_q_hits '
+        'reroot_edges reroot_visits retained_nodes retained_bytes unique_boards unique_public_states unique_sampled_states complete root_count baseline selected').split()]
 
 
 class Result(ct.Structure):
@@ -52,7 +53,7 @@ def _ptr(a,kind):
 
 def _configure():
     lib=native._load()
-    if lib is None:raise RuntimeError('Native search library unavailable; rebuild ABI 7')
+    if lib is None:raise RuntimeError('Native search library unavailable; rebuild ABI 8')
     lib.tetris_full_session_create.argtypes=[];lib.tetris_full_session_create.restype=P
     lib.tetris_full_session_destroy.argtypes=[P];lib.tetris_full_session_destroy.restype=None
     lib.tetris_full_search.argtypes=[
@@ -125,7 +126,8 @@ def choose_full(board,entries,model,tracker,device,depth,root_width,scenarios,se
     sc=scalar_features(board.observation_version)
     live=board.board
     packed=live if isinstance(live,PackedBoard) else PackedBoard.from_dense(live)
-    rows=packed.rows.copy();root_dedup=native.v12_enabled('dedup') and not rows[:2].any() and board.last_move!='rotate'
+    rows=packed.rows.copy();hidden_clear=not rows[:2].any()
+    root_dedup=native.v12_enabled('dedup') and hidden_clear and board.last_move!='rotate'
     rows[:2]=0
     initial=np.array([board.current_piece,board.held_piece,*board.current_pos,board.current_rotation//90,
                       _last(board.last_move),board.hold_used,board.game_over,board.combo,board.back_to_back,
@@ -162,6 +164,7 @@ def choose_full(board,entries,model,tracker,device,depth,root_width,scenarios,se
         board.rules.receive_cap,int(board.rules.block_on_clear),
         board.garbage_queue[0] if board.garbage_queue else 0,sum(board.garbage_queue[1:]),
         depth,root_width,scenarios,simulations,batch_size,int(root_backup=='mean'),
+        int(native.reroot_enabled()),int(hidden_clear),
         board.recovery_weight,board.rules.messiness,exploration,temperature,widen_k,widen_alpha,
         0. if time_limit_ms is None else max(.000001,time_limit_ms-(time.perf_counter()-started)*1000.))
     failure=[]
@@ -256,7 +259,7 @@ def probe(board,allow_soft_drop=True,*,root_paths=False,include_hold=True):
                   int(not root_paths and native.v12_enabled('dedup')),int(native.v12_enabled('geometry')),1,1,1,0,
                   board.rules.receive_cap,int(board.rules.block_on_clear),
                   board.garbage_queue[0] if board.garbage_queue else 0,sum(board.garbage_queue[1:]),
-                  1,1,1,1,0,0,board.recovery_weight,board.rules.messiness,.8,.15,2.,.5,0.)
+                  1,1,1,1,0,0,0,0,board.recovery_weight,board.rules.messiness,.8,.15,2.,.5,0.)
     cap=2*12*13*64
     meta=np.empty((cap,5),np.int32);boards=np.empty((cap,20,10),np.uint8)
     scalars=np.empty((cap,sc),np.float32);features=np.empty((cap,5),np.float32)
