@@ -17,6 +17,8 @@ class Evaluator:
 
 class MCTSTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(native_search.configure_full,native_search._full_mode=='1')
+        native_search.configure_full(False)
         self.addCleanup(native_search.configure_packed,native_search._packed_mode=='1')
         self.addCleanup(native_search.configure_arena,native_search._arena_mode=='1')
         native_search.configure_packed(False);native_search.configure_arena(False)

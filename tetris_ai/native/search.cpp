@@ -14,7 +14,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-EXPORT int tetris_search_abi() { return 6; }
+EXPORT int tetris_search_abi() { return 7; }
 
 struct Node {
     int x, y, rotation, last, depth, parent;
@@ -675,3 +675,6 @@ EXPORT int tetris_arena_edge_stats(void* handle,int edge,int32_t* visits,double*
     if(!p||edge<0||static_cast<size_t>(edge)>=p->edges.size()||!visits||!total)return -1;
     *visits=p->edges[edge].visits;*total=p->edges[edge].total;return 0;
 }
+
+#include "public_bag.hpp"
+#include "full_search.hpp"
