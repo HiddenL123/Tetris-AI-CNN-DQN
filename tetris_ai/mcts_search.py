@@ -378,7 +378,7 @@ class EvaluationCache:
         self.capacity=capacity;self.data=OrderedDict()
         self.samples=BoundedCache(32768)
         self.expansions=BoundedCache(capacity)
-        self.stamp=None;self.model=None
+        self.stamp=None;self.model=None;self.native_session=None
     def bind(self,model,device):
         config=repr(native_search.engine_config())
         stamp=model_stamp(model,device,native_search.mcts_precision(),config)
@@ -394,6 +394,7 @@ class EvaluationCache:
         while len(self.data)>self.capacity:self.data.popitem(last=False)
     def clear(self):
         self.data.clear();self.samples.clear();self.expansions.clear();self.stamp=None;self.model=None
+        self.native_session=None
 
 
 def distinct_roots(board,entries,q,count):
@@ -433,6 +434,16 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     if root_backup not in ('max','mean'):raise ValueError('Invalid root backup')
     if time_limit_ms is not None and (not math.isfinite(time_limit_ms) or time_limit_ms<=0):raise ValueError('Invalid time budget')
     if not entries or tracker.queue!=list(board.queue):raise ValueError('No legal entries or stale public tracker')
+    if native_search.full_enabled():
+        from .native_full_search import choose_full, supports
+        if not supports(board):
+            raise ValueError('Full native MCTS requires a standard 22x10 VersusBoard, FP32, exact bit-parallel kernels and V1.3 Q/expansion caching')
+        if cache is None:cache=EvaluationCache(128)
+        cache.bind(model,device)
+        return choose_full(board,entries,model,tracker,device,depth,root_width,scenarios,seed,
+            simulations=simulations,exploration=exploration,temperature=temperature,widen_k=widen_k,
+            widen_alpha=widen_alpha,time_limit_ms=time_limit_ms,root_backup=root_backup,batch_size=batch_size,
+            cache=cache,guard=guard,allow_soft_drop=allow_soft_drop,measure_coverage=measure_coverage)
     started=time.perf_counter()
     geometry_before=native_search.geometry_cache_info()
     # Always obtain a legal greedy fallback, even when the budget is tiny.

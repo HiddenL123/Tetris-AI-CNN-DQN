@@ -207,7 +207,7 @@ static void projected(const State& s,const Config& c,Input& out,int lines,int sp
 }
 static std::shared_ptr<Expansion> expand(const State& s,const Config& c){
     auto result=std::make_shared<Expansion>();
-    result->potential=potential(s,c);
+    result->potential=static_cast<float>(potential(s,c));
     if(s.dead)return result;
     for(int h=0;h<2;++h){
         if(h&&s.used)break;
@@ -419,7 +419,7 @@ struct Engine {
     }
     int select(const Node& n) const{
         if(!n.visits)return n.order[0];
-        const int allowed=std::min<int>(n.order.size(),std::max(1.,std::ceil(c.k*std::pow(n.visits+1.,c.alpha))));
+        const int allowed=static_cast<int>(std::min<double>(n.order.size(),std::max(1.,std::ceil(c.k*std::pow(n.visits+1.,c.alpha)))));
         int best=-1;double top=0;
         for(int j=0;j<allowed;++j){
             const int i=n.order[j];int visits=0;double q=n.expansion->q[i]+n.expansion->potential;

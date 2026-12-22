@@ -96,8 +96,21 @@ def arena_enabled():
     return _arena_mode=='1' and fast_engine()
 
 
+_full_mode=os.environ.get('TETRIS_FULL_NATIVE','0')
+if _full_mode not in ('0','1'):raise ValueError('TETRIS_FULL_NATIVE must be 0 or 1')
+
+
+def configure_full(enabled):
+    global _full_mode
+    _full_mode='1' if enabled else '0'
+
+
+def full_enabled():
+    return _full_mode=='1' and fast_engine()
+
+
 def library_path():
-    digest = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
+    digest = hashlib.sha256(SOURCE.read_bytes()+SOURCE.with_name('full_search.hpp').read_bytes()).hexdigest()[:16]
     suffix = '.dll' if sys.platform == 'win32' else ('.dylib' if sys.platform == 'darwin' else '.so')
     return SOURCE.with_name('search_' + digest + suffix)
 
@@ -110,7 +123,7 @@ def _load():
             lib = ctypes.CDLL(str(library_path()))
             lib.tetris_search_abi.argtypes = []
             lib.tetris_search_abi.restype = ctypes.c_int
-            if lib.tetris_search_abi() != 6:
+            if lib.tetris_search_abi() != 7:
                 raise OSError('Native search ABI mismatch; rebuild the module')
             byte_array = np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')
             int_array = np.ctypeslib.ndpointer(dtype=np.int32, flags='C_CONTIGUOUS')
@@ -203,7 +216,8 @@ def engine_config():
     return dict(engine=_engine,backend=actual,movegen=movegen() if actual=='native' else 'python',
                 exact_kernels=bool(actual=='native' and _exact_kernels),
                 search_rng='splitmix64' if fast_engine() else 'python-mt19937',
-                abi=6 if actual=='native' else None,
+                abi=7 if actual=='native' else None,
+                full_native=full_enabled(),
                 packed_search=packed_enabled(),native_arena=arena_enabled(),
                 v12_features=sorted(_v12_features) if fast_engine() else [],
                 mcts_precision=_mcts_precision,
