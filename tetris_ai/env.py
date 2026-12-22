@@ -62,7 +62,7 @@ class intEnv(DQNEnv):
             origins[rotation] = set(zip((xs - min_x).tolist(), (ys - min_y).tolist()))
         return origins
 
-    def get_next_states(self, future_props=None, *, allow_soft_drop=True) -> Dict[Tuple[Tuple[int, int], int], Tuple]:
+    def get_next_states(self, future_props=None, *, allow_soft_drop=True, search_only=False) -> Dict[Tuple[Tuple[int, int], int], Tuple]:
         """Legacy BFS by default; optional lateral/rotation then hard-drop search.
 
         Restricted search evaluates a hard drop from every reachable pose instead
@@ -71,8 +71,16 @@ class intEnv(DQNEnv):
         """
         if future_props is None:
             future_props = self._get_future_props()
-        placements = (native_search.enumerate_placements(self) if allow_soft_drop
-                      else native_search.enumerate_restricted(self))
+        # Search-only entries never escape hypothetical MCTS branches.
+        # Root, viewer, training replay and GUI candidates retain witnesses.
+        if search_only and native_search.v12_enabled('paths'):
+            placements=(native_search.enumerate_placements(self,with_paths=False) if allow_soft_drop
+                        else native_search.enumerate_restricted(self,with_paths=False))
+        else:
+            placements=(native_search.enumerate_placements(self) if allow_soft_drop
+                        else native_search.enumerate_restricted(self))
+        if placements is not None and search_only and native_search.v12_enabled('dedup'):
+            placements=native_search.deduplicate_landings(self,placements)
         if placements is not None:
             states = {}
             piece_id = self.current_piece
@@ -221,10 +229,11 @@ class intEnv(DQNEnv):
 
 class AdvEnv(intEnv):
 
-    def get_next_states(self, include_hold=True, *, allow_soft_drop=True):
+    def get_next_states(self, include_hold=True, *, allow_soft_drop=True, search_only=False):
         if self.game_over:
             return {}
         options = {} if allow_soft_drop else {'allow_soft_drop': False}
+        if search_only:options['search_only']=True
         states = {(pos, rot, False, last): value for (pos, rot, last), value in super().get_next_states(**options).items()}
         if include_hold and not self.hold_used:
             held = (self.clone_for_search() if native_search.fast_engine() and hasattr(self,'clone_for_search')

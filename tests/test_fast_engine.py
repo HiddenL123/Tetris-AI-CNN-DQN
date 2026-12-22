@@ -48,6 +48,8 @@ class FastEngineTests(unittest.TestCase):
         try:native_search.set_backend('native')
         except RuntimeError as e:self.skipTest(str(e))
         native_search.set_engine('fast')
+        self.addCleanup(native_search.configure_v12,native_search._v12_features,native_search.mcts_precision())
+        native_search.configure_v12((), 'fp32')
 
     def test_observation_and_realistic_lock_match_reference(self):
         rng=random.Random(76851)
@@ -128,7 +130,7 @@ class FastEngineTests(unittest.TestCase):
         for _ in range(2):
             index,report=choose(b,entries,Evaluator(),tracker,depth=4,root_width=3,
                                   scenarios=2,simulations=2,batch_size=256,seed=77)
-            for key in ('elapsed_ms','candidate_ms','inference_ms','simulation_ms'):
+            for key in ('elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_ms'):
                 report.pop(key)
             results.append((index,report))
         self.assertEqual(*results)

@@ -12,7 +12,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-EXPORT int tetris_search_abi() { return 4; }
+EXPORT int tetris_search_abi() { return 5; }
 
 struct Node {
     int x, y, rotation, last, depth, parent;
@@ -252,7 +252,9 @@ EXPORT int tetris_enumerate_bitparallel(
     if (!board || !shapes || !kicks || !kick_counts || !output || !paths ||
         width!=10 || height<4 || height>60 || start_rotation<0 || start_rotation>3 ||
         start_x< -3 || start_x>=10 || start_y< -3 || start_y>=height ||
-        max_depth<0 || max_depth>64 || output_capacity<1 || path_capacity<1) return -1;
+        max_depth<0 || max_depth>64 || output_capacity<1 || path_capacity<0) return -1;
+    // A zero path capacity requests reachability metadata only.
+    const bool keep_paths=path_capacity>0;
     for(int i=0;i<32;++i)if(shapes[i]<0||shapes[i]>3)return -1;
     for(int i=0;i<8;++i)if(kick_counts[i]<1||kick_counts[i]>5)return -1;
     for(int i=0;i<80;++i)if(kicks[i]<-4||kicks[i]>4)return -1;
@@ -285,10 +287,10 @@ EXPORT int tetris_enumerate_bitparallel(
         const int sx=start_x+3,sy=start_y+3,sg=start_rotation*3+(soft_drop?0:(initial_rotate?2:1));
         if(!(valid[start_rotation][sx]&(Mask(1)<<sy)))return -1;
         Grid seen{},layer{};
-        std::vector<int> parent(GROUPS*X*Y,-2);
-        std::vector<uint8_t> command(GROUPS*X*Y,0);
+        std::vector<int> parent(keep_paths?GROUPS*X*Y:0,-2);
+        std::vector<uint8_t> command(keep_paths?GROUPS*X*Y:0,0);
         layer[sg][sx]=seen[sg][sx]=Mask(1)<<sy;
-        parent[id(sg,sx,sy)]=-1;
+        if(keep_paths)parent[id(sg,sx,sy)]=-1;
 
         // Expand an entire column mask, retaining the original source of
         // every new bit for exact legal movement reconstruction.
@@ -296,7 +298,7 @@ EXPORT int tetris_enumerate_bitparallel(
             Mask fresh=bits&~seen[g][x];
             if(!fresh)return false;
             seen[g][x]|=fresh;dest[g][x]|=fresh;
-            each_bit(fresh,[&](int y){
+            if(keep_paths)each_bit(fresh,[&](int y){
                 int i=id(g,x,y);
                 parent[i]=id(from_g,from_x,y-dy);
                 command[i]=key;
@@ -357,7 +359,8 @@ EXPORT int tetris_enumerate_bitparallel(
         // Retain the reference generator's mandatory initial hard drop.
         int landing=sy;
         while(landing+1<Y&&(valid[start_rotation][sx]&(Mask(1)<<(landing+1))))++landing;
-        std::vector<uint8_t> seq{' '};
+        std::vector<uint8_t> seq;
+        if(keep_paths)seq.push_back(' ');
         const int initial_last=soft_drop?1:sg%3;
         if(!emit(sx,landing,start_rotation,initial_last,seq))return -2;
         Grid emitted{};
@@ -372,11 +375,13 @@ EXPORT int tetris_enumerate_bitparallel(
                 if(emitted[g][x]&(Mask(1)<<dest))return;
                 emitted[g][x]|=Mask(1)<<dest;
                 seq.clear();
-                int p=id(g,x,y);
-                while(parent[p]>=0){seq.push_back(command[p]);p=parent[p];}
-                std::reverse(seq.begin(),seq.end());
-                while(!seq.empty()&&seq.back()=='s')seq.pop_back();
-                seq.push_back(' ');
+                if(keep_paths){
+                    int p=id(g,x,y);
+                    while(parent[p]>=0){seq.push_back(command[p]);p=parent[p];}
+                    std::reverse(seq.begin(),seq.end());
+                    while(!seq.empty()&&seq.back()=='s')seq.pop_back();
+                    seq.push_back(' ');
+                }
                 if(!emit(x,dest,g/3,g%3,seq))failed=true;
             });
         }

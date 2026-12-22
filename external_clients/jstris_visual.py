@@ -563,7 +563,7 @@ def run(args):
                 origin=observation.origin,use_hold=bool(action[2]),sequence=sequence,mode='play' if args.play else 'inspect',
                 pace_ceiling_pps=args.pps,reaction_ms=args.reaction_ms,timing_jitter=args.timing_jitter,
                 timing_seed=args.timing_seed,sampled_reaction_ms=reaction_delay*1000.,minimum_lock_interval=placement_interval)
-            if search_info:record['search']={k:search_info[k] for k in ('depth','completed_rounds','expanded','elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_hits')}
+            if search_info:record['search']={k:search_info[k] for k in ('depth','completed_rounds','expanded','elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_hits','cache_ms','evaluated_candidates','pathless_candidates','root_duplicates','geometry_cache_hits','geometry_cache_misses')}
             trace('placement_plan', **record)
             print(json.dumps(record),flush=True)
             if not args.play:
@@ -669,6 +669,7 @@ def parser():
     p.set_defaults(stop=None,report=None)
     p.add_argument('--client',choices=CLIENTS,default='jstris')
     p.add_argument('--engine',choices=('fast','reference'),help='Shared native engine profile (default fast)')
+    p.add_argument('--mcts-precision',choices=('fp32','fp16'),help='FP16 MCTS uses CUDA autocast; default FP32')
     p.add_argument('--search-mode',choices=('greedy','mcts','adaptive'),default='greedy')
     p.add_argument('--search-depth',type=int,choices=range(1,8),default=7)
     p.add_argument('--search-budget-ms',type=float,default=250.)
@@ -702,6 +703,7 @@ def parser():
 def dispatch(args):
     from tetris_ai import native_search
     if getattr(args,'engine',None) is not None:native_search.set_engine(args.engine)
+    native_search.configure_v12(precision=getattr(args,'mcts_precision',None))
     if getattr(args,'engine',None)=='fast':native_search.set_backend('native')
     print('ENGINE',native_search.engine_config(),flush=True)
     if args.config is None:

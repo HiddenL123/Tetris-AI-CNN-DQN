@@ -5,6 +5,7 @@ import unittest
 from tetris_ai.bag_search import PublicBagTracker,choose
 from tetris_ai.mcts_search import widening,priors
 from tetris_ai.multiplayer import VersusBoard
+from tetris_ai import native_search
 import numpy as np
 
 
@@ -15,6 +16,11 @@ class Evaluator:
 
 
 class MCTSTests(unittest.TestCase):
+    def setUp(self):
+        # Historical fixed-work report checks use the V1.1 policy.
+        self.addCleanup(native_search.configure_v12,native_search._v12_features,native_search.mcts_precision())
+        native_search.configure_v12((), 'fp32')
+
     def test_progressive_widening(self):
         self.assertGreater(widening(25,60),widening(0,60))
         self.assertEqual(widening(10000,3),3)
@@ -27,7 +33,7 @@ class MCTSTests(unittest.TestCase):
         before=pickle.dumps(board)
         def plan(b):
             i,r=choose(b,entries,Evaluator(),tracker,depth=7,root_width=2,scenarios=1,method='mcts',simulations=2)
-            for key in ('elapsed_ms','candidate_ms','inference_ms','simulation_ms'):r.pop(key)
+            for key in ('elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_ms'):r.pop(key)
             return i,r
         i,r=plan(board)
         self.assertEqual(pickle.dumps(board),before)

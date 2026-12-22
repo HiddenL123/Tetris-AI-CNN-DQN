@@ -1,0 +1,146 @@
+"""Matched-state V1.2 search ablation, no training or ladder writes."""
+import argparse
+import json
+import statistics
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from tetris_ai import native_search as native
+from tetris_ai.bag_search import PublicBagTracker, blind_states
+from tetris_ai.mcts_search import choose
+from tetris_ai.model import load_multiplayer_weights
+from tetris_ai.multiplayer import BattleMatch
+from tetris_ai.rules import PROFILES
+from curriculum.run_curriculum_v6 import atomic_json
+
+ARMS={
+    'v11':((), 'fp32'),
+    'paths':(('paths',), 'fp32'),
+    'dedup':(('dedup',), 'fp32'),
+    'geometry':(('geometry',), 'fp32'),
+    'v12':(native.V12_FEATURES, 'fp32'),
+    'fp16':(native.V12_FEATURES, 'fp16'),
+}
+TIMES=('candidate_ms','inference_ms','simulation_ms','cache_ms')
+COUNTS=('evaluated_candidates','expanded','predictions','cache_hits','root_duplicates',
+        'pathless_candidates','geometry_cache_hits','geometry_cache_misses','completed_rollouts')
+
+
+def select_arm(name):
+    features,precision=ARMS[name]
+    native.configure_v12(features,precision)
+    native.clear_move_cache();native.clear_geometry_cache()
+
+
+def equivalent(board,a,b):
+    def key(action):
+        pos,rot,hold,last=action
+        piece=(board.held_piece if board.held_piece!=-1 else board.queue[0]) if hold else board.current_piece
+        return hold,piece,native.landing_key(piece,pos,rot,last)
+    return key(a)==key(b)
+
+
+def report(rows,arms):
+    baseline=[r['arms']['v11'] for r in rows]
+    base=statistics.mean(r['total_ms'] for r in baseline)
+    result={}
+    for arm in arms:
+        records=[r['arms'][arm] for r in rows]
+        lat=sorted(r['total_ms'] for r in records)
+        n=len(lat)
+        result[arm]=dict(positions=n,mean_ms=statistics.mean(lat),median_ms=statistics.median(lat),
+            p95_ms=lat[min(n-1,int(.95*n))],speedup=base/statistics.mean(lat),
+            same_action=sum(r['same_action'] for r in records)/n,
+            equivalent_action=sum(r['equivalent_action'] for r in records)/n,
+            mean_stages={k:statistics.mean(r[k] for r in records) for k in (*TIMES,'root_ms','other_ms')},
+            mean_counts={k:statistics.mean(r[k] for r in records) for k in COUNTS})
+    return result
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--model',default='best_models/opens_recovery_20000/model.pth')
+    p.add_argument('--output',type=Path,default=Path('logs/mcts-v12-benchmark.json'))
+    p.add_argument('--device',choices=['cpu','cuda'],default='cuda')
+    p.add_argument('--positions',type=int,default=20)
+    p.add_argument('--seed',type=int,default=76865)
+    p.add_argument('--profile',choices=list(PROFILES),default='balanced')
+    p.add_argument('--arms',nargs='+',choices=list(ARMS),default=['v11','v12','fp16'])
+    p.add_argument('--depth',type=int,default=7)
+    p.add_argument('--root-width',type=int,default=4)
+    p.add_argument('--scenarios',type=int,default=2)
+    p.add_argument('--simulations',type=int,default=4)
+    p.add_argument('--batch-size',type=int,default=256)
+    p.add_argument('--threads',type=int,default=1)
+    a=p.parse_args()
+    if a.output.exists() or min(a.positions,a.depth,a.root_width,a.scenarios,a.simulations,a.threads)<1 or a.depth>14 or a.batch_size<0:
+        p.error('Invalid counts or output already exists')
+    if len(a.arms)!=len(set(a.arms)) or 'v11' not in a.arms:p.error('Unique arms including v11 required')
+    if a.device!='cuda' and 'fp16' in a.arms:p.error('FP16 arm requires CUDA')
+    native.set_backend('native');native.set_engine('fast')
+    torch.set_num_threads(a.threads)
+    model=load_multiplayer_weights(a.model,a.device).eval().requires_grad_(False)
+    if getattr(model,'algorithm',None)=='ppo':p.error('Expected a DQN checkpoint')
+    a.output.parent.mkdir(parents=True,exist_ok=True)
+    opts=dict(depth=a.depth,root_width=a.root_width,scenarios=a.scenarios,
+              simulations=a.simulations,batch_size=a.batch_size)
+    def new_match(seed):
+        env=BattleMatch(a.profile,'balanced',seed=seed,max_pieces=max(a.positions,500),
+                        observation_version=model.observation_version,recovery_weight=model.recovery_weight)
+        return env,PublicBagTracker(env.player.current_piece,env.player.queue)
+    env,tracker=new_match(a.seed)
+    rows=[]
+    result=dict(complete=False,protocol={**vars(a),'output':str(a.output),'cache_policy':'clear per arm/position; share within search'},
+                engine=native.engine_config(),positions=rows)
+    # Warm each precision with a complete unmeasured search. All measured
+    # arms start with empty placement/geometry caches and identical live states.
+    try:
+        with torch.inference_mode():
+            for arm in a.arms:
+                select_arm(arm)
+                entries=list(env.get_next_states().items())
+                choose(env.player,entries,model,tracker,a.device,seed=a.seed,**opts)
+            for i in range(a.positions):
+                if env.outcome is not None:env,tracker=new_match(a.seed+i+1)
+                arms={};actions={}
+                # Rotate order to mitigate GPU warm-up and thermal bias.
+                order=a.arms[i%len(a.arms):]+a.arms[:i%len(a.arms)]
+                for arm in order:
+                    select_arm(arm)
+                    if a.device=='cuda':torch.cuda.synchronize()
+                    start=time.perf_counter()
+                    entries=list(env.get_next_states().items())
+                    root_ms=(time.perf_counter()-start)*1000
+                    index,info=choose(env.player,entries,model,tracker,a.device,seed=a.seed*100+i,**opts)
+                    if a.device=='cuda':torch.cuda.synchronize()
+                    total=(time.perf_counter()-start)*1000
+                    action,(_,seq)=entries[index]
+                    actions[arm]=(action,seq)
+                    arms[arm]=dict(total_ms=total,root_ms=root_ms,
+                        other_ms=max(0.,total-root_ms-sum(info[k] for k in TIMES)),
+                        selected=str(action),selected_q=info['selected_q'],roots=info['roots'],scores=info['scores'],
+                        root_candidates=len(entries),**{k:info[k] for k in (*TIMES,*COUNTS)})
+                reference,sequence=actions['v11']
+                for arm in a.arms:
+                    action=actions[arm][0]
+                    arms[arm].update(same_action=action==reference,equivalent_action=equivalent(env.player,action,reference))
+                rows.append(dict(position=i,arms=arms))
+                result['summary']=report(rows,a.arms)
+                atomic_json(a.output,result)
+                print(f"Position {i+1}/{a.positions}: "+' | '.join(f"{arm} {arms[arm]['total_ms']:.1f} ms" for arm in a.arms),flush=True)
+                select_arm('v11')
+                draws=1+int(reference[2] and env.player.held_piece==-1)
+                _,done=env.step(reference,sequence,mode='realistic')
+                if not done:tracker.advance(env.player.queue,draws)
+        result['complete']=True
+        print(json.dumps(result['summary'],indent=2),flush=True)
+    finally:
+        native.configure_v12(native.V12_FEATURES,'fp32')
+        native.clear_move_cache();native.clear_geometry_cache()
+        atomic_json(a.output,result)
+
+
+if __name__=='__main__':main()

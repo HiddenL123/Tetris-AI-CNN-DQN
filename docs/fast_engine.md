@@ -60,7 +60,7 @@ python -B -m unittest discover -s tests -p "test_mcts_search.py" -v
 python -B -m unittest discover -s tests -v
 ```
 
-Native checks must actually run, not skip due to missing ABI 4 library.
+Native checks must actually run, not skip due to missing native library (ABI 5 after V1.2).
 Tests compare legal placement sets, executable witnesses, common candidate
 tensors, exact lock transitions, native garbage against an independent
 SplitMix64 implementation, cache isolation and deterministic MCTS replay.
@@ -98,3 +98,7 @@ MCTS, forms tensors, owns actual game queues and rules, and invokes PyTorch.
 A persistent native state/tree, witness-on-demand and an AlphaZero-style
 single-state policy/value network are further architectural changes. The
 fast engine is a useful bridge to that design.
+
+## V1.2 update
+
+See [V1.2 MCTS efficiency](mcts_v12.md) for the latest ABI, optional precision and matched-state ablations. Set `TETRIS_MCTS_V12=0` and `TETRIS_MCTS_PRECISION=fp32` to use the historical V1.1 fast policy as the comparison arm.

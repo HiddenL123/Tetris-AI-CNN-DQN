@@ -107,7 +107,7 @@ class NativeExactTests(unittest.TestCase):
             entries=list(b.get_next_states().items())
             chosen,report=choose(b,entries,Evaluator(),tracker,depth=7,root_width=4,scenarios=2,
                                  simulations=4,batch_size=256,seed=42)
-            for k in ('elapsed_ms','candidate_ms','inference_ms','simulation_ms'):report.pop(k)
+            for k in ('elapsed_ms','candidate_ms','inference_ms','simulation_ms','cache_ms'):report.pop(k)
             results.append((chosen,report))
         self.assertEqual(*results)
 
