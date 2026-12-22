@@ -316,7 +316,7 @@ def candidate_geometry(env, placements):
     if not v12_enabled('geometry') or height!=22 or len(poses)>512:
         return _geometry_impl(*args,poses)
     # Geometry is independent of queue, hold history, rules, and RNG.
-    # Sort unique poses so different path orders/subsets can share exact work.
+    # Sort unique poses so different orders and duplicate counts share exact work.
     unique=tuple(sorted(set(poses)))
     geometry=_cached_geometry(*args,unique)
     if poses==unique:return geometry
