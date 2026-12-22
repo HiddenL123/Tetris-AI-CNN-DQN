@@ -69,6 +69,8 @@ def check_witness(test,board,p,r,last,seq):
 class BitParallelTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(setattr,native_search,'_mode',native_search._mode)
+        self.addCleanup(setattr,native_search,'_engine',native_search._engine)
+        native_search._engine='reference'
         self.addCleanup(setattr,native_search,'_movegen',native_search._movegen)
         self.addCleanup(setattr,native_search,'_exact_kernels',native_search._exact_kernels)
         try:native_search.set_backend('native')
