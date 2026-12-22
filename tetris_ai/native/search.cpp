@@ -134,6 +134,48 @@ EXPORT int tetris_enumerate(
 // Batch candidate preparation for binary 10-column boards. Row bitmasks
 // preserve all occupied cells, including hidden rows. No floating arithmetic.
 // Output: original placed board, line-cleared board, (lines, holes, bump, sumheight).
+// Standard 4x4 piece bitmap and aligned row masks. Cache the table per
+// calling thread so repeated candidate batches do not re-decode coordinates.
+static bool align_piece_rows(const uint16_t bitmap,int x,std::array<uint16_t,4>& out) noexcept {
+    if(x< -3||x>9)return false;
+    for(int dy=0;dy<4;++dy){
+        unsigned row=(bitmap>>(4*dy))&15u;
+        if(x<0){
+            if(row&((1u<<(-x))-1u))return false;
+            row>>=-x;
+        }else row<<=x;
+        if(row&~1023u)return false;
+        out[dy]=static_cast<uint16_t>(row);
+    }
+    return true;
+}
+static bool piece_bitmap(const int32_t* shape,uint16_t& bitmap) noexcept {
+    bitmap=0;
+    for(int k=0;k<4;++k){
+        int x=shape[2*k],y=shape[2*k+1];
+        if(x<0||x>3||y<0||y>3)return false;
+        bitmap|=static_cast<uint16_t>(1u<<(4*y+x));
+    }
+    return true;
+}
+struct AlignedPieces {
+    std::array<int32_t,32> source{};
+    std::array<std::array<std::array<uint16_t,4>,13>,4> rows{};
+    std::array<std::array<bool,13>,4> valid{};
+    bool initialized=false;
+    bool prepare(const int32_t* shapes) noexcept {
+        if(initialized&&std::equal(source.begin(),source.end(),shapes))return true;
+        initialized=false;
+        for(int r=0;r<4;++r){
+            uint16_t bitmap;
+            if(!piece_bitmap(shapes+r*8,bitmap))return false;
+            for(int x=-3;x<10;++x)valid[r][x+3]=align_piece_rows(bitmap,x,rows[r][x+3]);
+        }
+        std::copy(shapes,shapes+32,source.begin());initialized=true;
+        return true;
+    }
+};
+
 EXPORT int tetris_candidate_geometry(
     const uint8_t* board, int height, int hidden, const int32_t* shapes,
     const int32_t* placements, int count, uint8_t* placed, uint8_t* cleared,
@@ -150,17 +192,20 @@ EXPORT int tetris_candidate_geometry(
             if (v>1) return -1;
             if (v) base[y] |= uint16_t(1u<<x);
         }
-    for (int i=0; i<32; ++i) if (shapes[i]<0 || shapes[i]>3) return -1;
+    static thread_local AlignedPieces table;
+    if(!table.prepare(shapes))return -1;
     for (int i=0; i<count; ++i) {
         int x=placements[i*3], y=placements[i*3+1], r=placements[i*3+2];
         if (r<0 || r>3 || x < -3 || x>=width || y < -3 || y>=height) return -1;
         uint16_t rows[128], rest[128]={};
         std::copy(base,base+height,rows);
-        for (int k=0;k<4;++k) {
-            int bx=x+shapes[r*8+k*2], by=y+shapes[r*8+k*2+1];
-            if (bx<0 || bx>=width || by<0 || by>=height) return -1;
+        if(!table.valid[r][x+3])return -1;
+        const auto& masks=table.rows[r][x+3];
+        for(int dy=0;dy<4;++dy)if(masks[dy]){
+            int by=y+dy;
+            if(by<0||by>=height)return -1;
             // Match Python _add_piece_to_board: set, rather than toggle.
-            rows[by] |= uint16_t(1u<<bx);
+            rows[by]|=masks[dy];
         }
         int dst=height-1;
         for (int j=height-1;j>=0;--j)
@@ -402,16 +447,18 @@ EXPORT int tetris_lock_geometry(
         if(board[j*10+k]>1)return -1;
         if(board[j*10+k])rows[j]|=uint16_t(1u<<k);
     }
+    uint16_t bitmap;
+    std::array<uint16_t,4> masks{};
+    if(!piece_bitmap(shape,bitmap)||!align_piece_rows(bitmap,x,masks))return -1;
     auto valid=[&](int yy){
-        for(int k=0;k<4;++k){
-            if(shape[k*2]<0||shape[k*2]>3||shape[k*2+1]<0||shape[k*2+1]>3)return false;
-            int bx=x+shape[k*2],by=yy+shape[k*2+1];
-            if(bx<0||bx>=10||by<0||by>=height||(rows[by]&(1u<<bx)))return false;
+        for(int dy=0;dy<4;++dy)if(masks[dy]){
+            int by=yy+dy;
+            if(by<0||by>=height||(rows[by]&masks[dy]))return false;
         }
         return true;
     };
     if(!valid(y)||valid(y+1))return -1;
-    for(int k=0;k<4;++k)rows[y+shape[k*2+1]]|=uint16_t(1u<<(x+shape[k*2]));
+    for(int dy=0;dy<4;++dy)if(masks[dy])rows[y+dy]|=masks[dy];
     int spin=0;
     if(t_piece&&rotated){
         int occupied=0,front=0;
