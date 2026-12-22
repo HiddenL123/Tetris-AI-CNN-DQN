@@ -1,5 +1,14 @@
 {
     "python-envs.defaultEnvManager": "ms-python.python:system",
     "python-envs.pythonProjects": [],
-    "python.terminal.useEnvFile": true
+    "python.terminal.useEnvFile": true,
+    "files.exclude": {
+        "**/__pycache__": true,
+        "**/*.pyc": true,
+        "**/.gitkeep": true,
+        "**/*.writer.lock": true,
+        ".build-tools/zig-cache": true,
+        "tetris_ai/native/search_*.pdb": true,
+        "tetris_ai/native/search.lib": true
+    }
 }
