@@ -43,6 +43,8 @@ class Evaluator:
 
 class FastEngineTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(native_search.configure_v13,native_search._v13_features)
+        native_search.configure_v13(())
         for name in ('_mode','_engine','_movegen','_exact_kernels'):
             self.addCleanup(setattr,native_search,name,getattr(native_search,name))
         try:native_search.set_backend('native')
