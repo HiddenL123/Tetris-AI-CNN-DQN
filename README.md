@@ -388,3 +388,7 @@ The fast profile now omits movement witnesses for internal search nodes, dedupli
 ### V1.3 search infrastructure
 
 FP32 remains default. Fast MCTS now supports individual-candidate caching, exact sampled-state transpositions, reusable public expansions and precomputed native piece masks. Set `TETRIS_MCTS_V13=0` for the V1.2 search control. See [V1.3 tests and matched-position benchmark](docs/mcts_v13.md).
+
+### Native-state continuation (ABI 6)
+
+Standard MCTS branches retain immutable uint16 row bitboards, native geometry/replay/lock/garbage/recovery and native PUCT statistics. Live boards, model weights, FP32 and graph search remain compatible. Rebuild and run `python -m evaluation.benchmark_native_state` to compare packed state and native statistics separately. See [native-state documentation](docs/native_state.md).
