@@ -37,6 +37,12 @@ NATIVE_ARMS={
     'arena':(False,True),
     'native':(True,True),
 }
+FULL_ARMS={
+    'native':(False,True),
+    'full':(True,True),
+    'full-no-graph':(True,False),
+    'hybrid-no-graph':(False,False),
+}
 TIMES=('candidate_ms','inference_ms','simulation_ms','cache_ms')
 COUNTS=('evaluated_candidates','expanded','predictions','cache_hits','root_duplicates',
         'pathless_candidates','geometry_cache_hits','geometry_cache_misses','completed_rollouts',
@@ -45,8 +51,13 @@ COUNTS=('evaluated_candidates','expanded','predictions','cache_hits','root_dupli
 
 
 def select_arm(name,version=12):
-    native.configure_packed(False);native.configure_arena(False)
-    if version==14:
+    native.configure_packed(False);native.configure_arena(False);native.configure_full(False)
+    if version==15:
+        full,graph=FULL_ARMS[name]
+        native.configure_packed(True);native.configure_arena(True);native.configure_full(full)
+        native.configure_v12(native.V12_FEATURES,'fp32')
+        native.configure_v13(native.V13_FEATURES if graph else ('qcache','persistent'))
+    elif version==14:
         packed,arena=NATIVE_ARMS[name]
         native.configure_packed(packed);native.configure_arena(arena)
         native.configure_v12(native.V12_FEATURES,'fp32');native.configure_v13(native.V13_FEATURES)
@@ -86,9 +97,9 @@ def report(rows,arms,baseline_name='v11'):
 
 
 def main(version=12):
-    baseline_name='v13' if version==14 else 'v12' if version==13 else 'v11'
-    choices=list(NATIVE_ARMS) if version==14 else ['v12',*V13_ARMS] if version==13 else list(ARMS)
-    defaults=['v13','packed','native'] if version==14 else ['v12','v13','v13-no-graph'] if version==13 else ['v11','v12','fp16']
+    baseline_name='native' if version==15 else 'v13' if version==14 else 'v12' if version==13 else 'v11'
+    choices=list(FULL_ARMS) if version==15 else list(NATIVE_ARMS) if version==14 else ['v12',*V13_ARMS] if version==13 else list(ARMS)
+    defaults=['native','full'] if version==15 else ['v13','packed','native'] if version==14 else ['v12','v13','v13-no-graph'] if version==13 else ['v11','v12','fp16']
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model',default='best_models/opens_recovery_20000/model.pth')
     p.add_argument('--output',type=Path,default=Path(f'logs/mcts-v{version}-benchmark.json'))
@@ -106,6 +117,7 @@ def main(version=12):
     p.add_argument('--threads',type=int,default=1)
     p.add_argument('--coverage',action='store_true',help='Measure distinct sampled states, public states and boards (adds profiling overhead)')
     a=p.parse_args()
+    original_full=native._full_mode=='1'
     if a.output.exists() or min(a.positions,a.depth,a.root_width,a.scenarios,a.simulations,a.threads)<1 or a.depth>14 or a.batch_size<0:
         p.error('Invalid counts or output already exists')
     if len(a.arms)!=len(set(a.arms)) or baseline_name not in a.arms:p.error(f'Unique arms including {baseline_name} required')
@@ -124,7 +136,7 @@ def main(version=12):
     env,tracker=new_match(a.seed)
     session_caches={}
     def arm_cache(arm):
-        if a.session and (version==14 or 'persistent' in V13_ARMS.get(arm,())):
+        if a.session and (version>=14 or 'persistent' in V13_ARMS.get(arm,())):
             if arm not in session_caches:session_caches[arm]=EvaluationCache(128)
             return session_caches[arm]
         return None
@@ -177,7 +189,7 @@ def main(version=12):
     finally:
         native.configure_v12(native.V12_FEATURES,'fp32')
         native.configure_v13(native.V13_FEATURES)
-        native.configure_packed(True);native.configure_arena(True)
+        native.configure_packed(True);native.configure_arena(True);native.configure_full(original_full)
         native.clear_move_cache();native.clear_geometry_cache()
         atomic_json(a.output,result)
 

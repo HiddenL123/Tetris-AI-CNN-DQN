@@ -42,6 +42,8 @@ class PackedBoardTests(unittest.TestCase):
 
 class NativeStateTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(native.configure_full,native._full_mode=='1')
+        native.configure_full(False)
         for name in ('_mode','_engine','_movegen','_exact_kernels'):
             self.addCleanup(setattr,native,name,getattr(native,name))
         self.addCleanup(native.configure_v12,native._v12_features,native.mcts_precision())
