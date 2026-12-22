@@ -30,7 +30,7 @@ GUARD=ct.CFUNCTYPE(ct.c_int,P)
 class Config(ct.Structure):
     _fields_=[('shapes',IP),('kicks',IP),('counts',IP),('corners',IP),('attacks',IP),('rule_vec',DP)]
     _fields_ += [(x,ct.c_int) for x in (
-        'version scalar_count max_depth soft root_dedup internal_dedup graph qcache persistent coverage '
+        'version scalar_count max_depth soft root_dedup internal_dedup geometry graph qcache persistent coverage '
         'cap block garbage garbage_total depth root_width scenarios simulations batch backup_mean').split()]
     _fields_ += [(x,D) for x in 'recovery messiness exploration temperature k alpha budget_ms'.split()]
 
@@ -40,7 +40,7 @@ class Stats(ct.Structure):
     _fields_ += [(x,ct.c_int) for x in (
         'evaluated_candidates predictions expanded root_duplicates pathless_candidates '
         'sample_hits sample_misses frontier_duplicates graph_hits graph_nodes expansion_hits expansion_misses '
-        'unique_boards unique_public_states unique_sampled_states complete root_count baseline selected').split()]
+        'geometry_cache_hits geometry_cache_misses unique_boards unique_public_states unique_sampled_states complete root_count baseline selected').split()]
 
 
 class Result(ct.Structure):
@@ -60,6 +60,8 @@ def _configure():
         P,ct.POINTER(Config),RP,IP,DP,IP,DP,I,IP,I,LP,IP,UP,IP,I,
         UP,FP,FP,EVAL,GUARD,P,ct.POINTER(Stats),IP,DP,DP,ct.POINTER(Result)]
     lib.tetris_full_search.restype=I
+    lib.tetris_full_probe.argtypes=[ct.POINTER(Config),RP,IP,DP,IP,DP,I,IP,I,IP,UP,FP,FP,I]
+    lib.tetris_full_probe.restype=I
     return lib
 
 
@@ -146,7 +148,7 @@ def choose_full(board,entries,model,tracker,device,depth,root_width,scenarios,se
     config=Config(
         _ptr(shapes,IP),_ptr(kicks,IP),_ptr(counts,IP),_ptr(corners,IP),_ptr(attacks,IP),_ptr(rule_vec,DP),
         board.observation_version,sc,board.MAX_DEPTH,int(allow_soft_drop),int(root_dedup),
-        int(native.v12_enabled('dedup')),int(native.v13_enabled('graph')),1,1,int(measure_coverage),
+        int(native.v12_enabled('dedup')),int(native.v12_enabled('geometry')),int(native.v13_enabled('graph')),1,1,int(measure_coverage),
         board.rules.receive_cap,int(board.rules.block_on_clear),
         board.garbage_queue[0] if board.garbage_queue else 0,sum(board.garbage_queue[1:]),
         depth,root_width,scenarios,simulations,batch_size,int(root_backup=='mean'),
@@ -216,7 +218,38 @@ def choose_full(board,entries,model,tracker,device,depth,root_width,scenarios,se
         root_details=details,depth=depth,scenarios=scenarios,completed_rounds=st.complete,
         requested_rounds=simulations,completed_rollouts=st.complete*st.root_count*scenarios,
         selected_q=float(q[st.selected]),root_backup=root_backup,cache_hits=0,
-        geometry_cache_hits=0,geometry_cache_misses=0,elapsed_ms=(time.perf_counter()-started)*1000.,
+        elapsed_ms=(time.perf_counter()-started)*1000.,
         opponent_assumption='no_new_actions',observation_adapter='mask_opponent_summaries',
         root_pending_lines=sum(p.lines for p in board.pending),root_clock=board.clock)
     return st.selected,report
+
+def probe(board,allow_soft_drop=True):
+    """Test-only candidate parity adapter for a *sampled* standard board."""
+    shapes,kicks,counts,corners,attacks,rule_vec=_tables(board)
+    sc=scalar_features(board.observation_version)
+    rows=(board.board if isinstance(board.board,PackedBoard) else PackedBoard.from_dense(board.board)).rows
+    init=np.array([board.current_piece,board.held_piece,*board.current_pos,board.current_rotation//90,
+                   _last(board.last_move),board.hold_used,board.game_over,board.combo,board.back_to_back,
+                   *board.queue,board.last_lines,{'No':0,'T Mini':1,'T Full':2}[board.last_spin],board.last_attack],np.int32)
+    next_lock=getattr(board,'next_lock_clock',None)
+    if next_lock is None:next_lock=board.clock+1/board.placement_rate
+    clocks=np.array([board.clock,board.placement_rate,next_lock],np.float64)
+    pending=np.array([p.lines for p in board.pending],np.int32)
+    due=np.array([p.due for p in board.pending],np.float64)
+    bag=np.array(board.bag[:39],np.int32)
+    if len(bag)<2:raise ValueError('Probe requires a sampled continuation')
+    config=Config(_ptr(shapes,IP),_ptr(kicks,IP),_ptr(counts,IP),_ptr(corners,IP),_ptr(attacks,IP),_ptr(rule_vec,DP),
+                  board.observation_version,sc,board.MAX_DEPTH,int(allow_soft_drop),0,
+                  int(native.v12_enabled('dedup')),int(native.v12_enabled('geometry')),1,1,1,0,
+                  board.rules.receive_cap,int(board.rules.block_on_clear),
+                  board.garbage_queue[0] if board.garbage_queue else 0,sum(board.garbage_queue[1:]),
+                  1,1,1,1,0,0,board.recovery_weight,board.rules.messiness,.8,.15,2.,.5,0.)
+    cap=2*12*13*64
+    meta=np.empty((cap,5),np.int32);boards=np.empty((cap,20,10),np.uint8)
+    scalars=np.empty((cap,sc),np.float32);features=np.empty((cap,5),np.float32)
+    n=_configure().tetris_full_probe(ct.byref(config),_ptr(rows,RP),_ptr(init,IP),_ptr(clocks,DP),
+             _ptr(pending,IP),_ptr(due,DP),len(pending),_ptr(bag,IP),len(bag),
+             _ptr(meta,IP),_ptr(boards,UP),_ptr(scalars,FP),_ptr(features,FP),cap)
+    if n<0:raise RuntimeError(f'Native candidate probe failed ({n})')
+    return [(((int(x),int(y)),int(r)*90,bool(h),('','other','rotate')[int(last)]),
+             (boards[i],scalars[i],features[i])) for i,(x,y,r,h,last) in enumerate(meta[:n])]

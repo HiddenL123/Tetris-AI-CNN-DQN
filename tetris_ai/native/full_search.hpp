@@ -37,7 +37,7 @@ struct Input {
 struct Config {
     const I* shapes; const I* kicks; const I* counts; const I* corners;
     const I* attacks; const double* rule_vec;
-    int version,scalar_count,max_depth,soft,root_dedup,internal_dedup,graph,qcache,persistent,coverage;
+    int version,scalar_count,max_depth,soft,root_dedup,internal_dedup,geometry,graph,qcache,persistent,coverage;
     int cap,block,garbage,garbage_total,depth,root_width,scenarios,simulations,batch,backup_mean;
     double recovery,messiness,exploration,temperature,k,alpha,budget_ms;
 };
@@ -45,6 +45,7 @@ struct Stats {
     double candidate_ms=0,inference_ms=0,simulation_ms=0,cache_ms=0;
     int evaluated_candidates=0,predictions=0,expanded=0,root_duplicates=0,pathless_candidates=0;
     int sample_hits=0,sample_misses=0,frontier_duplicates=0,graph_hits=0,graph_nodes=0,expansion_hits=0,expansion_misses=0;
+    int geometry_cache_hits=0,geometry_cache_misses=0;
     int unique_boards=0,unique_public_states=0,unique_sampled_states=0,complete=0,root_count=0,baseline=0,selected=0;
 };
 struct Result { double value=0; I placements=0,generated=0,tsd=0,survived=0; };
@@ -109,6 +110,14 @@ struct Expansion {
     std::vector<Input> inputs;
     std::vector<double> q;
     double potential=0;
+};
+struct Geometry {
+    std::vector<uint8_t> placed,cleared;
+    std::vector<I> stats;
+};
+struct GeometryWork {
+    Lru<std::shared_ptr<std::vector<Action>>> moves{512};
+    Lru<std::shared_ptr<Geometry>> geometry{256};
 };
 struct Session {
     Lru<double> q{32768};
@@ -205,7 +214,7 @@ static void projected(const State& s,const Config& c,Input& out,int lines,int sp
         outgoing/22.,due[0]/22.,recv/22.,(total-recv)/22.,due[1]/22.,due[2]/22.,due[3]/22.};
     for(int j=0;j<12;++j)out.scalars[51+j]=static_cast<float>(f[j]);
 }
-static std::shared_ptr<Expansion> expand(const State& s,const Config& c){
+static std::shared_ptr<Expansion> expand(const State& s,const Config& c,GeometryWork& work,Stats& counts){
     auto result=std::make_shared<Expansion>();
     result->potential=static_cast<float>(potential(s,c));
     if(s.dead)return result;
@@ -213,35 +222,59 @@ static std::shared_ptr<Expansion> expand(const State& s,const Config& c){
         if(h&&s.used)break;
         State b=s;if(h)hold(b,c);
         if(b.dead||!valid(b,c,b.piece,b.x,b.y,b.r))continue;
-        constexpr int cap=12*13*64;
-        std::vector<I> metadata(cap*6);uint8_t dummy=0;
-        const int count=tetris_enumerate_rows(b.rows.data(),H,W,shape(c,b.piece),c.kicks+80*b.piece,
-            c.counts+8*b.piece,b.x,b.y,b.r,b.piece!=6,c.max_depth,c.soft,b.last==2,metadata.data(),cap,&dummy,0);
-        if(count<0)throw std::runtime_error("native reachability");
-        std::unordered_set<std::string> unique;
-        std::vector<Action> actions;std::vector<I> poses;
-        for(int i=0;i<count;++i){
-            auto p=metadata.data()+6*i;Action a{p[0],p[1],p[2],h,p[3]};
-            if(c.internal_dedup&&!unique.insert(landing(c,a,b.piece)).second)continue;
-            actions.push_back(a);poses.insert(poses.end(),{a.x,a.y,a.r});
+        auto move_key=board_key(b.rows);
+        for(int v:{b.piece,b.x,b.y,b.r,b.last,c.max_depth,c.soft,c.internal_dedup})add(move_key,v);
+        std::shared_ptr<std::vector<Action>> ap;
+        if(auto* cached=work.moves.get(move_key))ap=*cached;
+        else{
+            constexpr int cap=12*13*64;
+            std::vector<I> metadata(cap*6);uint8_t dummy=0;
+            const int count=tetris_enumerate_rows(b.rows.data(),H,W,shape(c,b.piece),c.kicks+80*b.piece,
+                c.counts+8*b.piece,b.x,b.y,b.r,b.piece!=6,c.max_depth,c.soft,b.last==2,metadata.data(),cap,&dummy,0);
+            if(count<0)throw std::runtime_error("native reachability");
+            std::unordered_set<std::string> unique;
+            ap=std::make_shared<std::vector<Action>>();
+            for(int i=0;i<count;++i){
+                auto p=metadata.data()+6*i;Action a{p[0],p[1],p[2],0,p[3]};
+                if(c.internal_dedup&&!unique.insert(landing(c,a,b.piece)).second)continue;
+                ap->push_back(a);
+            }
+            work.moves.put(move_key,ap);
         }
+        const auto& actions=*ap;
         const int n=static_cast<int>(actions.size());if(!n)continue;
-        std::vector<uint8_t> placed(n*H*W),cleared(n*H*W);std::vector<I> stats(n*4);
-        if(tetris_candidate_rows(b.rows.data(),H,2,shape(c,b.piece),poses.data(),n,placed.data(),cleared.data(),stats.data()))
-            throw std::runtime_error("native geometry");
+        using Pose=std::array<I,3>;
+        std::vector<Pose> ordered;
+        for(auto a:actions)ordered.push_back({a.x,a.y,a.r});
+        auto poses=ordered;
+        const bool reuse=c.geometry&&n<=512;
+        if(reuse){std::sort(poses.begin(),poses.end());poses.erase(std::unique(poses.begin(),poses.end()),poses.end());}
+        auto gkey=board_key(b.rows);add(gkey,b.piece);
+        for(const auto& pose:poses)for(auto v:pose)add(gkey,v);
+        std::shared_ptr<Geometry> geo;
+        if(reuse)if(auto* old=work.geometry.get(gkey)){geo=*old;++counts.geometry_cache_hits;}
+        if(!geo){
+            geo=std::make_shared<Geometry>();const int m=static_cast<int>(poses.size());
+            std::vector<I> flat;flat.reserve(m*3);for(auto p:poses)flat.insert(flat.end(),p.begin(),p.end());
+            geo->placed.resize(m*H*W);geo->cleared.resize(m*H*W);geo->stats.resize(m*4);
+            if(tetris_candidate_rows(b.rows.data(),H,2,shape(c,b.piece),flat.data(),m,
+                geo->placed.data(),geo->cleared.data(),geo->stats.data()))throw std::runtime_error("native geometry");
+            if(reuse){work.geometry.put(gkey,geo);++counts.geometry_cache_misses;}
+        }
         const int draws=h&&s.hold==-1?2:1;
         for(int i=0;i<n;++i){
-            const auto a=actions[i];Input in;
-            const auto* dst=cleared.data()+i*H*W;
+            auto a=actions[i];a.hold=h;Input in;
+            const int j=reuse?static_cast<int>(std::lower_bound(poses.begin(),poses.end(),ordered[i])-poses.begin()):i;
+            const auto* dst=geo->cleared.data()+j*H*W;
             std::copy(dst+2*W,dst+H*W,in.board.begin());
             auto& v=in.scalars;
             v[0]=static_cast<float>(s.queue[draws-1]);v[1]=static_cast<float>(h?s.piece:s.hold);
             for(int j=0;j<Q;++j)v[2+j]=static_cast<float>(j+draws<Q?s.queue[j+draws]:-1);
-            const int lines=stats[4*i],spin=lines?spin_at(c,placed.data()+i*H*W,a,b.piece):0;
+            const int lines=geo->stats[4*j],spin=lines?spin_at(c,geo->placed.data()+j*H*W,a,b.piece):0;
             const bool perfect=lines&&std::none_of(dst,dst+H*W,[](uint8_t x){return x!=0;});
             const int atk=attack(c,lines,spin,s.combo+1,s.b2b,perfect);
             v[7]=static_cast<float>(atk);
-            for(int j=0;j<4;++j)v[8+j]=static_cast<float>(stats[4*i+j]);
+            for(int f=0;f<4;++f)v[8+f]=static_cast<float>(geo->stats[4*j+f]);
             v[12]=static_cast<float>(c.garbage);v[13]=static_cast<float>(c.garbage_total);
             in.action={float(a.x),float(a.y),float(a.r*90),float(b.piece),float(c.garbage)};
             context(s,c,in,result->potential);projected(s,c,in,lines,spin,atk);
@@ -295,6 +328,7 @@ struct Job {
 struct Engine {
     const Config& c;Session& session;Stats& stats;Evaluate evaluate;Guard guard;void* user;
     Clock::time_point started=Clock::now();
+    GeometryWork work;
     std::vector<std::unique_ptr<Node>> nodes;
     std::unordered_map<std::string,Node*> graph;
     std::unordered_set<std::string> boards,publics,sampled;
@@ -389,7 +423,7 @@ struct Engine {
             }
             stats.cache_ms+=ms(t);assignable.push_back(n);
             if(n->expansion)continue;
-            t=Clock::now();n->expansion=expand(n->s,c);
+            t=Clock::now();n->expansion=expand(n->s,c,work,stats);
             stats.candidate_ms+=ms(t);stats.pathless_candidates+=static_cast<int>(n->expansion->actions.size());
             if(c.persistent)waiting.emplace(key,n->expansion);
             pending.emplace_back(std::move(key),n->expansion);
@@ -570,5 +604,40 @@ EXPORT int tetris_full_search(
             }
         }
         e.coverage_done();return 0;
+    }catch(...){return -2;}
+}
+
+EXPORT int tetris_full_probe(
+    const fullsearch::Config* config,const uint16_t* rows,const int32_t* initial,const double* clocks,
+    const int32_t* pending,const double* due,int packets,const int32_t* bag,int bag_count,
+    int32_t* actions,uint8_t* boards,float* scalars,float* features,int cap) noexcept {
+    using namespace fullsearch;
+    try{
+        if(!config||!rows||!initial||!clocks||!bag||!actions||!boards||!scalars||!features||
+            cap<1||bag_count<2||bag_count>BAG||packets<0)return -1;
+        const Config& c=*config;
+        if(c.version<3||c.version>5||c.scalar_count!=(c.version==5?64:c.version==4?52:51))return -1;
+        State s;std::copy_n(rows,H,s.rows.begin());
+        s.piece=initial[0];s.hold=initial[1];s.x=initial[2];s.y=initial[3];s.r=initial[4];s.last=initial[5];
+        s.used=initial[6];s.dead=initial[7];s.combo=initial[8];s.b2b=initial[9];
+        std::copy_n(initial+10,Q,s.queue.begin());
+        s.lines=initial[15];s.spin=initial[16];s.attack=initial[17];
+        s.clock=clocks[0];s.rate=clocks[1];s.next_lock=clocks[2];
+        for(int i=0;i<packets;++i)s.pending.push_back({pending[i],due[i]});
+        std::copy_n(bag,bag_count,s.bag.begin());s.bag_count=bag_count;
+        if(s.piece<0||s.piece>6||s.hold< -1||s.hold>6||s.r<0||s.r>3||s.rate<=0)return -1;
+        for(auto p:s.queue)if(p<0||p>6)return -1;
+        for(int i=0;i<bag_count;++i)if(bag[i]<0||bag[i]>6)return -1;
+        GeometryWork work;Stats stats;auto e=expand(s,c,work,stats);
+        const int count=static_cast<int>(e->actions.size());if(count>cap)return -1;
+        for(int i=0;i<count;++i){
+            auto a=e->actions[i];I meta[]={a.x,a.y,a.r,a.hold,a.last};
+            std::copy_n(meta,5,actions+5*i);
+            auto& in=e->inputs[i];
+            std::copy_n(in.board.begin(),V,boards+V*i);
+            std::copy_n(in.scalars.begin(),c.scalar_count,scalars+c.scalar_count*i);
+            std::copy_n(in.action.begin(),A,features+A*i);
+        }
+        return count;
     }catch(...){return -2;}
 }
