@@ -151,3 +151,5 @@ benchmark/pilot on each model_final.pth, with separate output
 directories. Do not select on repeated held-out test results;
 reserve independent gameplay seeds for later confirmation.
 No automatic promotion or V2 search/self-play launch.
+
+Validation during source edit: exact residual_policy.py blob tested with CPU PyTorch 2.10, a shape-compatible synthetic source trunk and stub geometry/API modules. Width 8 and champion-shaped width 64 both passed forward/backward, single-vs-batch, zero-action value and deterministic line/contact checks. The width64 synthetic configuration has 1,389,534 parameters. This is not a full-repository test, real checkpoint load, native legality test or CUDA bootstrap. Run the local commands above.

@@ -96,7 +96,7 @@ class ResidualPolicyValue(DynamicPolicyValue):
         ids=torch.cat((ids[:,:1],torch.where(ids[:,1:2]==8,7,ids[:,1:2]),ids[:,2:]),1)
         hot=F.one_hot(ids,9).to(s.dtype)
         shapes=self.shape_encoder(self.shape_masks)
-        canonical=torch.cat((shapes[::4],shapes.new_zeros(2,16)),0)
+        canonical=torch.cat((shapes[::4],shapes.new_zeros((2,16))),0)
         p=d.piece_project(hot)+d.position+self.mask_adapter(canonical[ids])
         norm=self.preview_norm(p)
         p=p+self.preview_attention(norm,norm,norm,need_weights=False)[0]
