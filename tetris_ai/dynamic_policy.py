@@ -41,7 +41,7 @@ def mirror_piece(piece):
     return -1 if piece==-1 else MIRROR[piece]
 
 
-def mirror_pose(piece,pos,rotation):
+def _mirror_pose_geometry(piece,pos,rotation):
     """Exact reflection of occupied cells, including negative SRS origins."""
     new_piece=MIRROR[piece];new_rotation=(-rotation)%360
     x,y=pos
@@ -53,6 +53,16 @@ def mirror_pose(piece,pos,rotation):
         raise ValueError('Piece reflection does not match geometry')
     return (nx,ny),new_rotation
 
+
+# Static shape/offset tables, never a position cache.
+MIRROR_POSES={(p,r):_mirror_pose_geometry(p,(0,0),r)
+              for p in range(7) for r in (0,90,180,270)}
+CELL_OFFSETS=np.asarray([[TETROMINOS[p][r] for r in (0,90,180,270)]
+                         for p in range(7)],dtype=np.int64)
+
+def mirror_pose(piece,pos,rotation):
+    (dx,dy),r=MIRROR_POSES[piece,rotation]
+    return (dx-pos[0],dy+pos[1]),r
 
 def mirror_position(board,state,actions):
     b=np.ascontiguousarray(np.asarray(board)[:,::-1])
@@ -81,8 +91,10 @@ def canonical_position(board,state,actions,enabled=True):
     def key(b,s):
         return (b.tobytes(),s['current'],s['hold'],tuple(s['queue']),
                 tuple(sorted(s['bag_remaining'])),tuple(s['pose']),s['rotation'])
-    mb,ms,ma=mirror_position(b,state,actions)
-    if key(mb,ms)<key(b,state):return mb,ms,ma,True
+    mb,ms,_=mirror_position(b,state,[])
+    if key(mb,ms)<key(b,state):
+        ma=[(*mirror_pose(placed_piece(state,h),p,r),h,last) for p,r,h,last in actions]
+        return mb,ms,ma,True
     return b,state,list(actions),False
 
 
