@@ -12,7 +12,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-EXPORT int tetris_search_abi() { return 5; }
+EXPORT int tetris_search_abi() { return 6; }
 
 struct Node {
     int x, y, rotation, last, depth, parent;
@@ -176,17 +176,19 @@ struct AlignedPieces {
     }
 };
 
-EXPORT int tetris_candidate_geometry(
-    const uint8_t* board, int height, int hidden, const int32_t* shapes,
+static int candidate_geometry_impl(
+    const uint8_t* board,const uint16_t* packed, int height, int hidden, const int32_t* shapes,
     const int32_t* placements, int count, uint8_t* placed, uint8_t* cleared,
     int32_t* stats) noexcept {
-    if (!board || !shapes || !placements || !placed || !cleared || !stats ||
+    if ((!board && !packed) || !shapes || !placements || !placed || !cleared || !stats ||
         height < 4 || height > 128 || hidden < 0 || hidden >= height ||
         count < 1 || count > 100000) return -1;
     constexpr int width = 10;
     constexpr uint16_t full = (1u << width) - 1;
     uint16_t base[128] = {};
-    for (int y=0; y<height; ++y)
+    if(packed){
+        for(int y=0;y<height;++y){if(packed[y]>full)return -1;base[y]=packed[y];}
+    }else for (int y=0; y<height; ++y)
         for (int x=0; x<width; ++x) {
             uint8_t v=board[y*width+x];
             if (v>1) return -1;
@@ -236,6 +238,15 @@ EXPORT int tetris_candidate_geometry(
 // Reproduce Tetris.move/rotate/hard_drop without changing Python's lock,
 // scoring, queue, RNG or garbage semantics. last=0 means preserve original
 // last_move; 1 means horizontal movement; 2 means successful rotation.
+EXPORT int tetris_candidate_geometry(const uint8_t* board,int h,int hidden,const int32_t* shapes,
+    const int32_t* poses,int count,uint8_t* placed,uint8_t* cleared,int32_t* stats) noexcept {
+    return candidate_geometry_impl(board,nullptr,h,hidden,shapes,poses,count,placed,cleared,stats);
+}
+EXPORT int tetris_candidate_rows(const uint16_t* rows,int h,int hidden,const int32_t* shapes,
+    const int32_t* poses,int count,uint8_t* placed,uint8_t* cleared,int32_t* stats) noexcept {
+    return candidate_geometry_impl(nullptr,rows,h,hidden,shapes,poses,count,placed,cleared,stats);
+}
+
 EXPORT int tetris_replay_landing(
     const uint8_t* board, int height, int width, const int32_t* shapes,
     const int32_t* kicks, const int32_t* counts,
@@ -286,15 +297,15 @@ EXPORT int tetris_replay_landing(
 // horizontal/rotation commands; down transitions close at zero cost.
 // Unlike historical FIFO BFS, the first visit minimizes that cost.
 // Parent witnesses are recorded only for newly discovered bits.
-EXPORT int tetris_enumerate_bitparallel(
-    const uint8_t* board, int height, int width, const int32_t* shapes,
+static int enumerate_bitparallel_impl(
+    const uint8_t* board, const uint16_t* packed, int height, int width, const int32_t* shapes,
     const int32_t* kicks, const int32_t* kick_counts,
     int start_x, int start_y, int start_rotation, int rotate_enabled, int max_depth,
     int soft_drop, int initial_rotate, int32_t* output, int output_capacity, uint8_t* paths, int path_capacity) noexcept {
     constexpr int X=13, Y=64, GROUPS=12;
     using Mask=uint64_t;
     using Grid=std::array<std::array<Mask,X>,GROUPS>;
-    if (!board || !shapes || !kicks || !kick_counts || !output || !paths ||
+    if ((!board && !packed) || !shapes || !kicks || !kick_counts || !output || !paths ||
         width!=10 || height<4 || height>60 || start_rotation<0 || start_rotation>3 ||
         start_x< -3 || start_x>=10 || start_y< -3 || start_y>=height ||
         max_depth<0 || max_depth>64 || output_capacity<1 || path_capacity<0) return -1;
@@ -306,7 +317,7 @@ EXPORT int tetris_enumerate_bitparallel(
     try {
         std::array<Mask,10> empty{};
         for(int x=0;x<10;++x)for(int y=0;y<height;++y)
-            if(!board[y*10+x])empty[x]|=Mask(1)<<(y+3);
+            if(!(packed ? ((packed[y]>>x)&1u) : board[y*10+x]))empty[x]|=Mask(1)<<(y+3);
         std::array<std::array<Mask,X>,4> valid{};
         for(int r=0;r<4;++r)for(int x=0;x<X;++x){
             Mask m=~Mask(0);
@@ -436,14 +447,29 @@ EXPORT int tetris_enumerate_bitparallel(
 
 
 // One legal grounded lock on a compact bitboard. Python owns attack rules.
-EXPORT int tetris_lock_geometry(
-    const uint8_t* board,int height,const int32_t* shape,int x,int y,
-    int t_piece,int rotated,const int32_t* corners,uint8_t* output,int32_t* stats) noexcept {
-    if(!board||!shape||!corners||!output||!stats||height<4||height>60||
+EXPORT int tetris_enumerate_bitparallel(
+    const uint8_t* board,int h,int w,const int32_t* shapes,const int32_t* kicks,const int32_t* counts,
+    int x,int y,int r,int rotate,int depth,int soft,int initial,int32_t* out,int cap,uint8_t* paths,int pcap) noexcept {
+    return enumerate_bitparallel_impl(board,nullptr,h,w,shapes,kicks,counts,x,y,r,rotate,depth,soft,initial,out,cap,paths,pcap);
+}
+EXPORT int tetris_enumerate_rows(
+    const uint16_t* rows,int h,int w,const int32_t* shapes,const int32_t* kicks,const int32_t* counts,
+    int x,int y,int r,int rotate,int depth,int soft,int initial,int32_t* out,int cap,uint8_t* paths,int pcap) noexcept {
+    if(!rows || h<4 || h>60)return -1;
+    for(int i=0;i<h;++i)if(rows[i]>1023)return -1;
+    return enumerate_bitparallel_impl(nullptr,rows,h,w,shapes,kicks,counts,x,y,r,rotate,depth,soft,initial,out,cap,paths,pcap);
+}
+
+static int lock_geometry_impl(
+    const uint8_t* board,const uint16_t* packed,int height,const int32_t* shape,int x,int y,
+    int t_piece,int rotated,const int32_t* corners,uint8_t* output,uint16_t* out_rows,int32_t* stats) noexcept {
+    if((!board&&!packed)||!shape||!corners||(!output&&!out_rows)||!stats||height<4||height>60||
        x< -3||x>=10||y< -3||y>=height)return -1;
     constexpr uint16_t full=1023;
     uint16_t rows[60]={},rest[60]={};
-    for(int j=0;j<height;++j)for(int k=0;k<10;++k){
+    if(packed){
+        for(int j=0;j<height;++j){if(packed[j]>full)return -1;rows[j]=packed[j];}
+    }else for(int j=0;j<height;++j)for(int k=0;k<10;++k){
         if(board[j*10+k]>1)return -1;
         if(board[j*10+k])rows[j]|=uint16_t(1u<<k);
     }
@@ -475,10 +501,33 @@ EXPORT int tetris_lock_geometry(
     for(int j=height-1;j>=0;--j)if(rows[j]!=full){
         rest[dst--]=rows[j];empty&=rows[j]==0;
     }
-    for(int j=0;j<height;++j)for(int k=0;k<10;++k)
+    if(out_rows)std::copy(rest,rest+height,out_rows);
+    else for(int j=0;j<height;++j)for(int k=0;k<10;++k)
         output[j*10+k]=uint8_t((rest[j]>>k)&1u);
     stats[0]=dst+1;stats[1]=spin;stats[2]=empty;
     return 0;
+}
+
+EXPORT int tetris_lock_geometry(const uint8_t* board,int h,const int32_t* shape,int x,int y,
+    int t,int rot,const int32_t* corners,uint8_t* output,int32_t* stats) noexcept {
+    return lock_geometry_impl(board,nullptr,h,shape,x,y,t,rot,corners,output,nullptr,stats);
+}
+EXPORT int tetris_lock_rows(const uint16_t* rows,int h,const int32_t* shape,int x,int y,
+    int t,int rot,const int32_t* corners,uint16_t* output,int32_t* stats) noexcept {
+    return lock_geometry_impl(nullptr,rows,h,shape,x,y,t,rot,corners,nullptr,output,stats);
+}
+EXPORT int tetris_rows_health(const uint16_t* rows,int h,int hidden,int32_t* out) noexcept {
+    if(!rows||!out||h<4||h>60||hidden<0||hidden>=h)return -1;
+    int holes=0,buried=0,height=0,cover[10]={};
+    for(int y=hidden;y<h;++y){
+        if(rows[y]>1023)return -1;
+        if(rows[y]&&height==0)height=h-y;
+        for(int x=0;x<10;++x){
+            if(rows[y]&(1u<<x))++cover[x];
+            else if(cover[x]){++holes;buried+=cover[x];}
+        }
+    }
+    out[0]=holes;out[1]=buried;out[2]=height;return 0;
 }
 
 // SplitMix64 with rejection sampling for unbiased garbage hole columns.
@@ -493,14 +542,16 @@ static int hole_random(uint64_t& state){
     do{x=next_random(state);}while(x<6);
     return static_cast<int>(x%10);
 }
-EXPORT int tetris_search_garbage(
-    uint8_t* board,int height,int32_t* pending,const double* due,int count,
+static int search_garbage_impl(
+    uint8_t* board,uint16_t* packed,int height,int32_t* pending,const double* due,int count,
     int attack,int lines,int block,int cap,double clock,double messiness,
     uint64_t* rng,int32_t* stats) noexcept {
-    if(!board||!pending||!due||!rng||!stats||height<4||height>60||
+    if((!board&&!packed)||!pending||!due||!rng||!stats||height<4||height>60||
        count<0||attack<0||cap<0||cap>60||messiness<0.||messiness>1.)return -1;
     uint16_t rows[60]={};
-    for(int y=0;y<height;++y)for(int x=0;x<10;++x){
+    if(packed){
+        for(int y=0;y<height;++y){if(packed[y]>1023)return -1;rows[y]=packed[y];}
+    }else for(int y=0;y<height;++y)for(int x=0;x<10;++x){
         if(board[y*10+x]>1)return -1;
         if(board[y*10+x])rows[y]|=uint16_t(1u<<x);
     }
@@ -525,7 +576,17 @@ EXPORT int tetris_search_garbage(
             received+=n;
         }
     }
-    for(int y=0;y<height;++y)for(int x=0;x<10;++x)board[y*10+x]=uint8_t((rows[y]>>x)&1u);
+    if(packed)std::copy(rows,rows+height,packed);
+    else for(int y=0;y<height;++y)for(int x=0;x<10;++x)board[y*10+x]=uint8_t((rows[y]>>x)&1u);
     stats[0]=outgoing;stats[1]=cancelled;stats[2]=received;stats[3]=overflow;
     return 0;
 }
+EXPORT int tetris_search_garbage(uint8_t* board,int h,int32_t* pending,const double* due,int count,
+    int attack,int lines,int block,int cap,double clock,double messiness,uint64_t* rng,int32_t* stats) noexcept {
+    return search_garbage_impl(board,nullptr,h,pending,due,count,attack,lines,block,cap,clock,messiness,rng,stats);
+}
+EXPORT int tetris_garbage_rows(uint16_t* rows,int h,int32_t* pending,const double* due,int count,
+    int attack,int lines,int block,int cap,double clock,double messiness,uint64_t* rng,int32_t* stats) noexcept {
+    return search_garbage_impl(nullptr,rows,h,pending,due,count,attack,lines,block,cap,clock,messiness,rng,stats);
+}
+
