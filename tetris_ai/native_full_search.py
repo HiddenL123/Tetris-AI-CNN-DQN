@@ -1,7 +1,6 @@
 """Thin ABI-7 adapter: native MCTS owns internal game and search algorithms."""
 import ctypes as ct
 import time
-import random
 from types import SimpleNamespace
 
 import numpy as np
@@ -62,6 +61,7 @@ def _configure():
     lib.tetris_full_search.restype=I
     lib.tetris_full_probe.argtypes=[ct.POINTER(Config),RP,IP,DP,IP,DP,I,IP,I,IP,UP,FP,FP,I]
     lib.tetris_full_probe.restype=I
+    lib.tetris_public_bags.argtypes=[I,LP,I,I,IP];lib.tetris_public_bags.restype=I
     return lib
 
 
@@ -101,6 +101,16 @@ def _tables(board):
     return shapes,kicks,counts,corners,attacks,rule_vec
 
 
+def sampled_bags(remaining,count,seed,scenarios):
+    """Same CPython shuffle sequence for integer seeds representable in 64 bits."""
+    mask=sum(1<<p for p in remaining)
+    seeds=np.array([abs(seed+i) for i in range(scenarios)],dtype=np.uint64)
+    bags=np.empty((scenarios,count),dtype=np.int32)
+    if _configure().tetris_public_bags(mask,_ptr(seeds,LP),scenarios,count,_ptr(bags,IP)):
+        raise RuntimeError('Native public-bag sampling failed')
+    return bags
+
+
 def _last(value):
     return 2 if value=='rotate' else 1 if value in ('move','other') else 0
 
@@ -129,7 +139,7 @@ def choose_full(board,entries,model,tracker,device,depth,root_width,scenarios,se
     # Preserve the public seven-bag scenario distribution and seeds used by
     # the Python reference. No hypothetical state or private bag is read.
     bag_count=2*(depth+2)+7
-    bags=np.ascontiguousarray([tracker.sample(bag_count,random.Random(seed+i)) for i in range(scenarios)],dtype=np.int32)
+    bags=sampled_bags(tracker.remaining,bag_count,seed,scenarios)
     seeds=np.array([(seed+i+90000)&((1<<64)-1) for i in range(scenarios)],dtype=np.uint64)
     actions=[];paths=bytearray();offsets=[0]
     for (pos,rot,held,last),(_,sequence) in entries:

@@ -676,4 +676,5 @@ EXPORT int tetris_arena_edge_stats(void* handle,int edge,int32_t* visits,double*
     *visits=p->edges[edge].visits;*total=p->edges[edge].total;return 0;
 }
 
+#include "public_bag.hpp"
 #include "full_search.hpp"

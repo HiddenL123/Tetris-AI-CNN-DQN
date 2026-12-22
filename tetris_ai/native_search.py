@@ -110,7 +110,7 @@ def full_enabled():
 
 
 def library_path():
-    digest = hashlib.sha256(SOURCE.read_bytes()+SOURCE.with_name('full_search.hpp').read_bytes()).hexdigest()[:16]
+    digest = hashlib.sha256(SOURCE.read_bytes()+SOURCE.with_name('full_search.hpp').read_bytes()+SOURCE.with_name('public_bag.hpp').read_bytes()).hexdigest()[:16]
     suffix = '.dll' if sys.platform == 'win32' else ('.dylib' if sys.platform == 'darwin' else '.so')
     return SOURCE.with_name('search_' + digest + suffix)
 
