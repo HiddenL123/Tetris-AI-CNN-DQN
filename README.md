@@ -38,7 +38,8 @@ The deliverable is the trained CNN. Search supplies reachable movement sequences
 | `curriculum/{external,legacy}/` | External import/Fumen tools and required V1-V5 implementations |
 | `rl/`, `rl/pbt/`, `rl/experiments/` | DQN/PPO, population training and RL experiments |
 | `evaluation/`, `evaluation/diagnostics/` | Ladder, tournaments, viewer, gameplay and stacking diagnostics |
-| `tools/` | Conversion, model archiving, native builds and performance utilities |
+| `tools/diagnostics/` | Training benchmarks, transfer timing, model verification and debugging |
+| `tools/{models,build,maintenance}/` | Conversion, model archiving, native builds and maintenance |
 | `tests/`, `docs/` | Regression tests and workflow documentation |
 | `datasets/`, `best_models/`, `benchmarks/`, `ratings/`, `logs/`, `external/` | Data, protected models, outputs and optional external sources; paths unchanged |
 
@@ -49,7 +50,13 @@ Run all commands from the repository root with `python -m`. Launchers live in
 are registered lazily when a project package is imported. For standalone
 trusted checkpoint inspection, import `tetris_ai` before deserialization.
 Old direct root commands such as `python run_curriculum_v6.py` are retired.
-No implementations are duplicated.
+The older `python -m tools.benchmarks.benchmark_*` commands still resolve.
+For new benchmarks use `python -m tools.diagnostics.benchmark_training --help`
+or the matching launcher under `scripts/`.
+
+The [ContextSpatial model and migration guide](docs/experiments/context_spatial_v2/README.md)
+covers standalone use, parity checking and migration. Both production and
+standalone use import the same classes from `tetris_ai.context_spatial`.
 
 See [the current curriculum pipeline](docs/curriculum.md),
 [external imports](docs/external_curriculum.md), [the ladder](docs/ladder.md) and

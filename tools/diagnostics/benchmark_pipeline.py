@@ -57,7 +57,7 @@ def main():
     agent = DDQNAgent(model=MultiplayerCNN(args.observation_version), device=args.device,
                       mem_size=256, replay_start_size=32, discount=.99)
     if args.transfer != 'original':
-        from tools.benchmarks.benchmark_tensor_transfers import transfer
+        from tools.diagnostics.benchmark_tensor_transfers import transfer
         agent.tensors = lambda states: transfer(agent, states, args.transfer)
     env = BattleMatch(seed=42, profile='mixed', opponent='mixed', vary=True,
                       recovery_weight=1., recovery_probability=.3,

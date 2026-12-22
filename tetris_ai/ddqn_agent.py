@@ -3,7 +3,7 @@ import copy
 import numpy as np
 import torch
 from .agent import DQNAgent
-from .model import DuelingDQNModel, FORMAT_VERSION
+from .model import DuelingDQNModel, FORMAT_VERSION, candidate_tensors
 
 class DDQNAgent(DQNAgent):
     def __init__(self, update_target_every=1000, loaded_step=None,
@@ -32,9 +32,7 @@ class DDQNAgent(DQNAgent):
         self._step_epsilon()
 
     def tensors(self, states):
-        return (torch.as_tensor(np.asarray([s[0] for s in states]), dtype=torch.float32, device=self.device).unsqueeze(1),
-                torch.as_tensor(np.asarray([s[1] for s in states]), dtype=torch.float32, device=self.device),
-                torch.as_tensor(np.asarray([s[2] for s in states]), dtype=torch.float32, device=self.device))
+        return candidate_tensors(states, self.device)
 
     @torch.no_grad()
     def replay_targets(self, batch):

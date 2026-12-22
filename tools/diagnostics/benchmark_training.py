@@ -1,6 +1,6 @@
 """Bounded synthetic replay benchmark; no saved weights or replay are loaded.
 
-Run from the repository root: python -m tools.benchmarks.benchmark_training --device cuda
+Run from the repository root: python -m tools.diagnostics.benchmark_training --device cuda
 """
 
 # Support direct file execution as well as python -m from the repository root.

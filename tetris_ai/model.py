@@ -4,6 +4,16 @@ import torch.nn.functional as F
 import numpy as np
 
 
+def candidate_tensors(states, device):
+    """Pack ordered (board, scalar, action) candidates into FP32 CNN inputs."""
+    boards = torch.as_tensor(np.asarray([s[0] for s in states]), dtype=torch.float32, device=device)
+    scalars = torch.as_tensor(np.asarray([s[1] for s in states]), dtype=torch.float32, device=device)
+    actions = torch.as_tensor(np.asarray([s[2] for s in states]), dtype=torch.float32, device=device)
+    if boards.dim() == 3:
+        boards = boards.unsqueeze(1)
+    return boards, scalars, actions
+
+
 class DuelingDQNModel(nn.Module):
     """Candidate-placement CNN (historical class name retained).
 
@@ -97,16 +107,7 @@ class DuelingDQNModel(nn.Module):
             return []
 
         with torch.no_grad():
-            # Add batch and channel dimensions
-            boards = torch.as_tensor(np.asarray([s[0] for s in states_action]), dtype=torch.float32, device=device)
-            scalars = torch.as_tensor(np.asarray([s[1] for s in states_action]), dtype=torch.float32, device=device)
-            actions = torch.as_tensor(np.asarray([s[2] for s in states_action]), dtype=torch.float32, device=device)
-
-            # Ensure boards have correct shape [batch, 1, 20, 10]
-            if boards.dim() == 3:
-                boards = boards.unsqueeze(1)
-
-            output = self.forward(boards, scalars, actions)
+            output = self.forward(*candidate_tensors(states_action, device))
             return output.squeeze(-1).cpu().tolist()
 
 FORMAT_VERSION = 4

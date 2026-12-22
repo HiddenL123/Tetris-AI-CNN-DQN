@@ -1,5 +1,25 @@
 # Context-Spatial architecture integration — 2026-12-05
 
+## Current entry points
+
+Import `ContextSpatialV2` and `ChampionResidualV2` from
+`tetris_ai.context_spatial`. The former standalone package has been removed.
+Use `tetris_ai.model.load_multiplayer_weights` to load saved models. The
+independent classic reference in `tools/diagnostics/classic_reference.py`
+is only used to verify scores. The verifier checks the archive manifest hashes
+for `ranked_primary10k` and `ranked_secondary5k` before loading them.
+
+Run the architecture tests and inspect migration options from the repository root.
+
+```powershell
+python -B -m unittest discover -s tests -p test_context_spatial.py -v
+python -m tools.models.migrate_context_spatial --help
+```
+
+Use `--model-config docs/experiments/context_spatial_v2/mask.json` with a
+source checkpoint and a fresh destination for a mask-based residual migration.
+The migration creates weights only. It leaves replay and optimizer state behind.
+
 ## Full standalone follow-up — 2026-12-06
 
 After confirmation did not establish a residual advantage, the user requested the full standalone architecture. `rl.experiments.run_context_standalone` trains the supplied mask+cross-attention configuration from scratch to100k, then a matched classic-onehot scratch control to100k, sequentially and subject to storage checks. It uses `mask_cross.json`: width64/compression16, bounded FiLM, self-attention and auxiliary losses off. No frozen champion underlies the standalone model. The comparison tests the combined architectural changes, not their individual effects. The prior residual's improvement on one source did not prove an architecture effect.
@@ -12,7 +32,7 @@ Check `logs/context-spatial-full-20261206/status.json`, per-stage logs, `summary
 python -m tensorboard.main --logdir logs/context-spatial-full-20261206/charts --port 6007
 ```
 
-Integration and bounded verification are complete. The user subsequently authorized training after testing; `rl/experiments/run_context_pilot.py` implements the first four-arm pilot below. Check `logs/context-spatial-pilot-20261205/status.json` for live state. The supplied `tetris_v2/` directory remains an untouched standalone reference; production code lives in `tetris_ai/context_spatial.py`. These are architecture names, not observation-version changes:
+Integration and bounded verification are complete. The user subsequently authorized training after testing; `rl/experiments/run_context_pilot.py` implements the first four-arm pilot below. Check `logs/context-spatial-pilot-20261205/status.json` for live state. Standalone and production code share `tetris_ai/context_spatial.py`. The independent classic one-hot reference lives in `tools/diagnostics/classic_reference.py`. These are architecture names, not observation-version changes:
 
 - `context_spatial_v2`: independent contextual spatial CNN.
 - `champion_residual_v2`: actual repository `classic_onehot` champion, frozen in evaluation mode, plus a zero-output trainable contextual CNN.
@@ -25,7 +45,7 @@ The residual initially produces exactly the champion's Q values. Freezing the ch
 
 `tetris_ai/model.py` provides a factory and strict configuration metadata. `rl/run_train.py` saves/reconstructs architecture configuration, handles weights-only initialization separately from full resume, and reconstructs dynamic opponents. `tetris_ai/ddqn_agent.py` binds the optimizer to trainable parameters after device placement and guards the `[B,1]` loss/importance-weight shapes. `tetris_ai/frozen_opponents.py`, `dqn_pbt.py` and `ranked_pbt.py` support the new configurations; copying between different architectures/configurations is rejected. Existing PBT supervisor defaults still select their original models: they do not automatically run a V2 population.
 
-`tools/models/migrate_context_spatial.py` creates protected weights-only migrations with source/code hashes. `tools/diagnostics/verify_context_spatial.py` checks real champions, candidates and smokes. `tools/benchmarks/benchmark_context_spatial.py` benchmarks matched real replay. `tests/test_context_spatial.py` adds eight regression tests. This document, three JSON presets, README and AGENTS describe the opt-in workflow.
+`tools/models/migrate_context_spatial.py` creates protected weights-only migrations with source/code hashes. `tools/diagnostics/verify_context_spatial.py` checks real champions, candidates and smokes. `tools/diagnostics/benchmark_context_spatial.py` benchmarks matched real replay. `tests/test_context_spatial.py` adds eight regression tests. This document, three JSON presets, README and AGENTS describe the opt-in workflow.
 
 Legacy architectures and weights retain their loading path. The v4/v5 raw layouts, 20 visible rows, rewards, candidate generation, one-step Double DQN, rules and PPO are unchanged. These legacy champion observations include opponent summaries; this experiment is **not opponent blind**. Auxiliary heads are available for forward inspection, but no auxiliary losses or labels were added.
 

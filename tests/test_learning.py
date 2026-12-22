@@ -5,6 +5,18 @@ from tetris_ai.learning import board_health, recoverability_potential, potential
 from tetris_ai.multiplayer import BattleMatch, heuristic_choice
 
 class LearningTests(unittest.TestCase):
+    def test_visible_height_matches_column_scan(self):
+        from tetris_ai.packed_board import PackedBoard
+        board = BattleMatch(seed=14).player
+        for y in (None, 0, 1, 2, 12, 21):
+            rows = [[0] * 10 for _ in range(22)]
+            if y is not None:
+                rows[y][7] = 1
+            expected = board._height(rows[board.hidden_rows:])[1]
+            for layout in (rows, PackedBoard.from_dense(rows)):
+                board.board = layout
+                self.assertEqual(board.visible_height(), expected)
+
     def test_holes_penalized_without_flat_board_requirement(self):
         clean=np.zeros((20,10),dtype=np.uint8)
         clean[-8:,:3]=1

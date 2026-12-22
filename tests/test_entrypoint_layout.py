@@ -40,6 +40,14 @@ class EntrypointLayoutTests(unittest.TestCase):
                 restored = pickle.loads(f'c{old}\n{name}\n.'.encode('ascii'))
                 self.assertIs(restored, getattr(importlib.import_module(new), name))
 
+    def test_benchmark_launchers_resolve_after_consolidation(self):
+        for name in ('benchmark_context_spatial', 'benchmark_pipeline',
+                     'benchmark_tensor_transfers', 'benchmark_training'):
+            canonical = importlib.import_module('tools.diagnostics.' + name)
+            self.assertIs(importlib.import_module('scripts.' + name), canonical)
+            legacy = importlib.util.find_spec('tools.benchmarks.' + name)
+            self.assertEqual(Path(legacy.origin), Path(canonical.__file__))
+
     def test_root_has_no_python_launchers(self):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(list(root.glob('run_*.py')), [])

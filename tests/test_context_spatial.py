@@ -31,6 +31,21 @@ class ContextSpatialTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):torch.set_num_threads(1)
 
+    def test_classic_verification_oracle_and_candidate_packing(self):
+        from tools.diagnostics.classic_reference import ClassicOnehot
+        from tetris_ai.model import candidate_tensors
+        for version in (4, 5):
+            model = build_model(version, 'classic_onehot').eval()
+            oracle = ClassicOnehot(model.scalar_feature_dim, version).eval()
+            oracle.load_state_dict(model.state_dict())
+            match = BattleMatch(seed=12, observation_version=version)
+            states = [s for s, _ in match.get_next_states().values()][:8]
+            batch = candidate_tensors(states, 'cpu')
+            self.assertEqual(batch[0].shape, (8, 1, 20, 10))
+            with torch.no_grad():
+                self.assertTrue(torch.equal(model(*batch), oracle(*batch)))
+                self.assertEqual(model.batch_predict(states), oracle(*batch).flatten().tolist())
+
     def test_engine_geometry_sentinels_and_invalid_ids(self):
         masks=standard_masks()
         for piece,rots in TETROMINOS.items():
@@ -77,6 +92,11 @@ class ContextSpatialTests(unittest.TestCase):
         tokens=piece_tokens(s,a);geometry=m.masks[tokens];flags=torch.nn.functional.one_hot(tokens,9).float()[:,:,7:9]
         self.assertTrue(torch.equal(m(*x),m.forward_geometry(*x,geometry,flags)))
         self.assertTrue((flags[:,1,0]==1).all() and (flags[:,2,1]==1).all())
+        custom = geometry.clone()
+        custom[:, 0] = 0
+        custom[:, 0, 1:4, 2] = 1
+        custom[:, 0, 2, 1:4] = 1
+        self.assertTrue(torch.isfinite(m.forward_geometry(b,s,a,custom,flags)).all())
         changed=a.clone();changed[:,2]+=90
         self.assertTrue(torch.equal(m.piece_features(s,a),m.piece_features(s,changed)))
         self.assertFalse(torch.equal(m(*x),m(b,s,changed)))

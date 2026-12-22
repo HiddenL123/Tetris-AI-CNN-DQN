@@ -5,7 +5,7 @@ import torch
 import math
 from torch import nn
 import torch.nn.functional as F
-from .model import MultiplayerCNN
+from .model import MultiplayerCNN, candidate_tensors
 
 # Canonical geometry comes from the engine, not a second hand-maintained table.
 AUX_NAMES = ('attack_5','attack_15','max_combo_10','topout_20','height_10','cavity_resolution_10')
@@ -141,11 +141,8 @@ class ContextSpatialV2(nn.Module):
         h=self.features(board,scalars,action); return self.q(h),self.aux(h)
     def batch_predict(self,states_action,device='cpu'):
         if not states_action: return []
-        import numpy as np
         with torch.no_grad():
-            b,s,a=[torch.as_tensor(np.asarray([v[i] for v in states_action]),dtype=torch.float32,device=device) for i in range(3)]
-            if b.ndim==3: b=b.unsqueeze(1)
-            return self(b,s,a).squeeze(-1).cpu().tolist()
+            return self(*candidate_tensors(states_action, device)).squeeze(-1).cpu().tolist()
 
 class ChampionResidualV2(ContextSpatialV2):
     architecture='champion_residual_v2'

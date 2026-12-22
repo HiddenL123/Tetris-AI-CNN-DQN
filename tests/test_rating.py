@@ -47,16 +47,16 @@ class RatingTests(unittest.TestCase):
             with closing(rating.connect(root/'ladder.db')) as db:
                 models=register_archive(db,archive)
                 self.assertEqual(len(models),2)
-                schedule=plan(db,models,119000,3)
+                schedule=plan(db,models,119000,3,full_round_robin=True)
                 self.assertEqual(len(schedule),10)
                 self.assertEqual(sum(len(g) for _,_,g in schedule),180)
                 for a,b,games in schedule:
                     for first,second,profile,seed in games:
                         rating.record(db,first,second,profile,seed,'win')
-                self.assertEqual(sum(len(g) for _,_,g in plan(db,models,119000,3)),0)
+                self.assertEqual(sum(len(g) for _,_,g in plan(db,models,119000,3,full_round_robin=True)),0)
                 add('c',b'c')
                 models=register_archive(db,archive)
-                self.assertEqual(sum(len(g) for _,_,g in plan(db,models,119000,3)),90)
+                self.assertEqual(sum(len(g) for _,_,g in plan(db,models,119000,3,full_round_robin=True)),90)
                 rows=export(db,root/'ratings')
                 self.assertEqual(len(rows),6)
                 self.assertTrue((root/'ratings'/'leaderboard.csv').is_file())

@@ -7,7 +7,7 @@ import random
 import numpy as np
 from .env import AdvEnv
 from .rules import Rules, RULE_FEATURES, choose_rules
-from .learning import board_health, recoverability_potential, potential_reward
+from .learning import board_health, potential_from_health, recoverability_potential, potential_reward
 
 CONTEXT_FEATURES = 12
 SCALAR_FEATURES = 14 + CONTEXT_FEATURES + RULE_FEATURES
@@ -116,6 +116,18 @@ class VersusBoard(AdvEnv):
             self.generated += attack
         return result
 
+    def visible_height(self):
+        """Only the first occupied visible row is needed for opponent context."""
+        if isinstance(self.board, PackedBoard):
+            for y, mask in enumerate(self.board.rows[self.hidden_rows:], self.hidden_rows):
+                if mask:
+                    return len(self.board) - y
+        else:
+            for y in range(self.hidden_rows, len(self.board)):
+                if self.MAP_BLOCK in self.board[y]:
+                    return len(self.board) - y
+        return 0
+
     def _observation_context(self):
         total = sum(p.lines for p in self.pending)
         due = sum(p.lines for p in self.pending if p.due <= self.clock)
@@ -157,34 +169,49 @@ class VersusBoard(AdvEnv):
         n=len(placements)
         if not n:return {}
         piece,hold,queue,impending,total=future_props
-        scalars=np.empty((n,14),dtype=np.float32)
-        scalars[:,:7]=[piece,hold,*queue]
-        scalars[:,8:12]=stats
-        scalars[:,12:14]=[impending,total]
-        actions=np.empty((n,5),dtype=np.float32)
-        extra=getattr(self,'_candidate_context',None)
-        if extra is None:extra=self._observation_context()
-        contexts=np.empty((n,len(extra)+(12 if self.observation_version==5 else 0)),dtype=np.float32)
-        attacks={};projections={}
-        for i,(pos,rot,last,seq) in enumerate(placements):
-            action=(*pos,rot,self.current_piece,garbage)
-            actions[i]=action
-            lines=int(stats[i,0])
-            spin=self.check_t_spin(placed[i],pos,rot,self.current_piece,last) if lines else 'No'
-            perfect=bool(lines and not cleared[i].any())
-            key=(lines,spin,perfect)
+        extra = getattr(self, '_candidate_context', None)
+        if extra is None:
+            extra = self._observation_context()
+        projected = self.observation_version == 5
+        width = 14 + len(extra) + (len(V5_FEATURE_NAMES) if projected else 0)
+        combined = np.empty((n, width), dtype=np.float32)
+        combined[:, :7] = [piece, hold, *queue]
+        combined[:, 8:12] = stats
+        combined[:, 12:14] = [impending, total]
+        actions = np.asarray([(x, y, rot, self.current_piece, garbage)
+                              for (x, y), rot, _, _ in placements], dtype=np.float32)
+        if projected:
+            combined[:, 14:14+len(extra)-1] = extra[:-1]
+            combined[:, -1] = extra[-1]
+            projection = combined[:, 14+len(extra)-1:-1]
+        else:
+            combined[:, 14:] = extra
+
+        # Non-clears share attack and pending-packet projections regardless of pose.
+        clears = np.flatnonzero(stats[:, 0])
+        if len(clears) < n:
+            combined[:, 7] = self.rules.attack(0, 'No', self.combo+1, self.back_to_back, perfect=False)
+            if projected:
+                i = int(np.argmin(stats[:, 0]))
+                pos, rot, last, _ = placements[i]
+                action = (*pos, rot, self.current_piece, garbage)
+                projection[:] = self._projected_features(placed[i], action, last, combined[i])
+        attacks = {}
+        projections = {}
+        for i in clears:
+            pos, rot, last, _ = placements[i]
+            lines = int(stats[i, 0])
+            spin = self.check_t_spin(placed[i], pos, rot, self.current_piece, last)
+            perfect = not cleared[i].any()
+            key = (lines, spin, perfect)
             if key not in attacks:
-                attacks[key]=self.rules.attack(lines,spin,self.combo+1,self.back_to_back,perfect=perfect)
-            scalars[i,7]=attacks[key]
-            if self.observation_version==5:
-                project_key=(lines,spin,int(scalars[i,7]))
-                if project_key not in projections:
-                    projections[project_key]=self._projected_features(placed[i],action,last,scalars[i])
-                contexts[i,:len(extra)-1]=extra[:-1]
-                contexts[i,len(extra)-1:-1]=projections[project_key]
-                contexts[i,-1]=extra[-1]
-            else:contexts[i]=extra
-        combined=np.concatenate((scalars,contexts),axis=1)
+                attacks[key] = self.rules.attack(lines, spin, self.combo+1, self.back_to_back, perfect=perfect)
+            combined[i, 7] = attacks[key]
+            if projected:
+                if key not in projections:
+                    action = (*pos, rot, self.current_piece, garbage)
+                    projections[key] = self._projected_features(placed[i], action, last, combined[i])
+                projection[i] = projections[key]
         if isinstance(self.board,PackedBoard):
             # Immutable views into contiguous candidate batches. Hypothetical
             # inference and expansion caches never mutate these arrays.
@@ -349,7 +376,7 @@ class BattleMatch:
     def _context(self):
         for own,other,rate in ((self.player,self.enemy,self.enemy_pps),(self.enemy,self.player,self.player_pps)):
             own.clock=self.clock
-            own.opponent_height=other._height(other.board[other.hidden_rows:])[1]
+            own.opponent_height=other.visible_height()
             own.opponent_pending=sum(p.lines for p in other.pending)
             own.opponent_rate=rate
             own.placement_rate=self.player_pps if own is self.player else self.enemy_pps
@@ -418,7 +445,7 @@ class BattleMatch:
         health=board_health(self.player.board[self.player.hidden_rows:])
         self.peak_holes=max(self.peak_holes,health["holes"])
         self.peak_height=max(self.peak_height,health["height"])
-        after_phi=self.recovery_weight*recoverability_potential(self.player.board[self.player.hidden_rows:])
+        after_phi=self.recovery_weight*potential_from_health(health)
         recovery_reward=potential_reward(before_phi,after_phi,self.discount,self.outcome is not None)
         reward=base_reward+recovery_reward
         self.last_reward_parts={"base":base_reward,"recovery":recovery_reward,"total":reward}

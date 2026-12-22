@@ -7,15 +7,19 @@ import numpy as np
 def board_health(visible_board):
     filled = np.asarray(visible_board, dtype=bool)
     heights = np.where(filled.any(axis=0), filled.shape[0]-filled.argmax(axis=0), 0)
-    holes = np.maximum.accumulate(filled, axis=0) & ~filled
     covering_blocks = np.cumsum(filled, axis=0)
+    holes = (covering_blocks > 0) & ~filled
     return {"holes": int(holes.sum()), "buried_depth": int(covering_blocks[holes].sum()),
             "height": int(heights.max())}
 
 
 def recoverability_potential(visible_board):
     """Bounded [-4, 0]; emphasize covered holes, only penalize high stacks mildly."""
-    h = board_health(visible_board)
+    return potential_from_health(board_health(visible_board))
+
+
+def potential_from_health(h):
+    """Use an existing health measurement when the caller also needs its metrics."""
     cost = .04*h["holes"] + .005*h["buried_depth"] + .015*max(0, h["height"]-12)**2
     return -min(4., cost)
 

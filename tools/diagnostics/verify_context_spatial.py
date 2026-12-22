@@ -18,25 +18,33 @@ import numpy as np
 import torch
 from rl.experiments.run_opponent_pilot import ROOT,write_json
 from tools.models.migrate_context_spatial import migrate
-from tetris_ai.model import build_model,load_multiplayer_weights
+from tetris_ai.model import build_model, load_multiplayer_weights, candidate_tensors as tensors
 from tetris_ai.multiplayer import BattleMatch
 from tetris_ai import native_search
-from tetris_v2.legacy_context_spatial import ClassicOnehot
+from tools.diagnostics.classic_reference import ClassicOnehot
 
-SOURCES={
-    'primary_10k':ROOT/'logs/dqn-ranked-pbt-20261205/slot4/round_10000/model_step10000.pth',
-    'secondary_5k':ROOT/'logs/dqn-ranked-pbt-20261205/slot2/round_5000/model_step5000.pth',
+SOURCES = {
+    'primary_10k': ROOT / 'best_models/ranked_primary10k/model.pth',
+    'secondary_5k': ROOT / 'best_models/ranked_secondary5k/model.pth',
 }
+
+
+def champion_sources():
+    """Use the archived copies of the original two pilot checkpoints."""
+    manifest = json.loads((ROOT / 'best_models/manifest.json').read_text(encoding='utf-8-sig'))
+    for path in SOURCES.values():
+        name = path.parent.name
+        entry = manifest[name]['files']['weights']
+        if hashlib.sha256(path.read_bytes()).hexdigest() != entry['sha256']:
+            raise ValueError(f'Archive hash mismatch for {name}')
+    return SOURCES.copy()
+
+
 VARIANTS={
     'residual_onehot':dict(encoding='onehot',cross_attention=False),
     'residual_mask':dict(encoding='mask',cross_attention=False),
     'residual_mask_cross':dict(encoding='mask',cross_attention=True),
 }
-
-
-def tensors(states,device):
-    b,s,a=[torch.as_tensor(np.asarray([x[i] for x in states]),dtype=torch.float32,device=device) for i in range(3)]
-    return b.unsqueeze(1),s,a
 
 
 def benchmark(model,states,device):
@@ -59,6 +67,7 @@ def benchmark(model,states,device):
 
 
 def main(out):
+    sources = champion_sources()
     out.mkdir(parents=True,exist_ok=False);torch.set_num_threads(2);native_search.set_backend('native')
     report=dict(status='running',threads=2,parity={},benchmarks={},smokes={},source_hashes={},
         gpu=torch.cuda.get_device_name() if torch.cuda.is_available() else None,
@@ -66,7 +75,7 @@ def main(out):
     write_json(out/'report.json',report)
     try:
         all_states=[];migrations={}
-        for label,path in SOURCES.items():
+        for label,path in sources.items():
             source_hash=hashlib.sha256(path.read_bytes()).hexdigest();report['source_hashes'][label]=dict(path=str(path),sha256=source_hash)
             original=load_multiplayer_weights(path,'cpu')
             reference=ClassicOnehot(original.scalar_feature_dim,original.observation_version,original.recovery_weight).eval()
@@ -106,7 +115,7 @@ def main(out):
                     if device=='cuda':torch.cuda.empty_cache()
             all_states.extend(panels[0]);write_json(out/'report.json',report)
         # Benchmark only one model on GPU at a time; both champions were verified above.
-        weights={'classic_onehot':SOURCES['primary_10k'],**migrations['primary_10k']}
+        weights={'classic_onehot':sources['primary_10k'],**migrations['primary_10k']}
         for device in ('cpu','cuda') if torch.cuda.is_available() else ('cpu',):
             for name,path in weights.items():
                 model=load_multiplayer_weights(path,device)
@@ -125,7 +134,7 @@ def main(out):
         from tetris_ai.evaluation import evaluate_model
         device='cuda' if torch.cuda.is_available() else 'cpu'
         smoke_weights={label+'_'+name:path for label,paths in migrations.items() for name,path in paths.items()}
-        smoke_weights['classic_control']=SOURCES['primary_10k']
+        smoke_weights['classic_control']=sources['primary_10k']
         for name,path in smoke_weights.items():
             folder=out/'smokes'/name;folder.mkdir(parents=True)
             args=parser().parse_args(['--init-weights',str(path),'--init-epsilon','.05','--learning-rate','3e-6',

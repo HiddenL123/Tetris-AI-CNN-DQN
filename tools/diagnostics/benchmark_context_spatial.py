@@ -13,7 +13,7 @@ import statistics
 import time
 import numpy as np
 import torch
-from tools.diagnostics.verify_context_spatial import SOURCES,tensors
+from tools.diagnostics.verify_context_spatial import champion_sources, tensors
 from rl.experiments.run_opponent_pilot import write_json
 from tetris_ai.model import build_model,load_multiplayer_weights
 from tetris_ai.multiplayer import BattleMatch
@@ -22,8 +22,9 @@ from tetris_ai import native_search
 
 
 def main(integration):
+    sources = champion_sources()
     torch.set_num_threads(2);native_search.set_backend('native')
-    source=load_multiplayer_weights(SOURCES['primary_10k']);transitions=[];states=[]
+    source=load_multiplayer_weights(sources['primary_10k']);transitions=[];states=[]
     for i,profile in enumerate(('balanced','pressure')):
         env=BattleMatch(profile,'balanced',106100+i,12,recovery_weight=1.,recovery_probability=1.)
         while env.outcome is None:
@@ -33,7 +34,7 @@ def main(integration):
             following=[] if done else [v[0] for v in env.get_next_states().values()]
             transitions.append((state,following,reward,done,1));states.extend(candidates[:8])
     del source
-    paths={'classic_onehot':SOURCES['primary_10k'],
+    paths={'classic_onehot':sources['primary_10k'],
            **{name:integration/'primary_10k'/(name+'.pth') for name in ('residual_onehot','residual_mask','residual_mask_cross')},
            'standalone_onehot':None}
     def construct(name,device):
