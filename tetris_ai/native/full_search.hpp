@@ -24,7 +24,7 @@ struct State {
     int used=0,dead=0,combo=-1,b2b=0,step=0;
     int lines=0,spin=0,attack=0,sent=0,cancelled=0,received=0;
     int generated_total=0,sent_total=0,cancelled_total=0,received_total=0,clear_total=0,score=0;
-    double clock=0,rate=1,next_lock=0;
+    double clock=0,rate=1,next_lock=0,opponent_height=0,opponent_pending=0,opponent_rate=0;
     uint64_t rng=0;
     std::vector<Packet> pending;
 };
@@ -64,6 +64,7 @@ static std::string public_key(const State& s,const Config& c){
     for(auto v:s.queue)add(k,v);
     for(int v:{s.piece,s.hold,s.x,s.y,s.r,s.last,s.used,s.dead,s.combo,s.b2b})add(k,v);
     add(k,s.clock);add(k,s.rate);add(k,s.next_lock);
+    add(k,s.opponent_height);add(k,s.opponent_pending);add(k,s.opponent_rate);
     const size_t n=s.pending.size();add(k,n);
     for(auto p:s.pending){add(k,p.lines);add(k,p.due);}
     // Include all context that can vary between placements/episodes.
@@ -108,6 +109,7 @@ template<class T> struct Lru {
 struct Expansion {
     std::vector<Action> actions;
     std::vector<Input> inputs;
+    std::vector<std::string> witnesses;
     std::vector<double> q;
     double potential=0;
 };
@@ -196,7 +198,7 @@ static void context(const State& s,const Config& c,Input& out,double pot){
     int total=0,due=0;double wait=s.pending.empty()?0:std::numeric_limits<double>::infinity();
     for(auto p:s.pending){total+=p.lines;if(p.due<=s.clock)due+=p.lines;wait=std::min(wait,std::max(0.,p.due-s.clock));}
     const double extra[]={s.combo/10.,s.b2b/10.,total/22.,due/22.,wait/5.,
-        s.pending.size()/10.,0.,0.,0.,s.clock/300.,s.rate/2.};
+        s.pending.size()/10.,s.opponent_height/20.,s.opponent_pending/22.,s.opponent_rate/2.,s.clock/300.,s.rate/2.};
     for(int i=0;i<11;++i)v[14+i]=static_cast<float>(extra[i]);
     for(int i=0;i<26;++i)v[25+i]=static_cast<float>(c.rule_vec[i]);
     if(c.version>=4)v[c.scalar_count-1]=static_cast<float>(pot);
@@ -214,23 +216,26 @@ static void projected(const State& s,const Config& c,Input& out,int lines,int sp
         outgoing/22.,due[0]/22.,recv/22.,(total-recv)/22.,due[1]/22.,due[2]/22.,due[3]/22.};
     for(int j=0;j<12;++j)out.scalars[51+j]=static_cast<float>(f[j]);
 }
-static std::shared_ptr<Expansion> expand(const State& s,const Config& c,GeometryWork& work,Stats& counts){
+static std::shared_ptr<Expansion> expand(const State& s,const Config& c,GeometryWork& work,Stats& counts,bool root_paths=false,bool include_hold=true){
     auto result=std::make_shared<Expansion>();
     result->potential=static_cast<float>(potential(s,c));
     if(s.dead)return result;
     for(int h=0;h<2;++h){
-        if(h&&s.used)break;
+        if(h&&(s.used||!include_hold))break;
         State b=s;if(h)hold(b,c);
         if(b.dead||!valid(b,c,b.piece,b.x,b.y,b.r))continue;
         auto move_key=board_key(b.rows);
         for(int v:{b.piece,b.x,b.y,b.r,b.last,c.max_depth,c.soft,c.internal_dedup})add(move_key,v);
         std::shared_ptr<std::vector<Action>> ap;
-        if(auto* cached=work.moves.get(move_key))ap=*cached;
-        else{
+        std::vector<std::string> local_paths;
+        if(!root_paths)if(auto* cached=work.moves.get(move_key))ap=*cached;
+        if(!ap){
             constexpr int cap=12*13*64;
-            std::vector<I> metadata(cap*6);uint8_t dummy=0;
+            std::vector<I> metadata(cap*6);
+            const int path_cap=root_paths?cap*(H+16+c.max_depth*5):0;
+            std::vector<uint8_t> pathbuf(std::max(1,path_cap));
             const int count=tetris_enumerate_rows(b.rows.data(),H,W,shape(c,b.piece),c.kicks+80*b.piece,
-                c.counts+8*b.piece,b.x,b.y,b.r,b.piece!=6,c.max_depth,c.soft,b.last==2,metadata.data(),cap,&dummy,0);
+                c.counts+8*b.piece,b.x,b.y,b.r,b.piece!=6,c.max_depth,c.soft,b.last==2,metadata.data(),cap,pathbuf.data(),path_cap);
             if(count<0)throw std::runtime_error("native reachability");
             std::unordered_set<std::string> unique;
             ap=std::make_shared<std::vector<Action>>();
@@ -238,8 +243,9 @@ static std::shared_ptr<Expansion> expand(const State& s,const Config& c,Geometry
                 auto p=metadata.data()+6*i;Action a{p[0],p[1],p[2],0,p[3]};
                 if(c.internal_dedup&&!unique.insert(landing(c,a,b.piece)).second)continue;
                 ap->push_back(a);
+                if(root_paths)local_paths.emplace_back(reinterpret_cast<const char*>(pathbuf.data()+p[4]),p[5]);
             }
-            work.moves.put(move_key,ap);
+            if(!root_paths)work.moves.put(move_key,ap);
         }
         const auto& actions=*ap;
         const int n=static_cast<int>(actions.size());if(!n)continue;
@@ -279,6 +285,7 @@ static std::shared_ptr<Expansion> expand(const State& s,const Config& c,Geometry
             in.action={float(a.x),float(a.y),float(a.r*90),float(b.piece),float(c.garbage)};
             context(s,c,in,result->potential);projected(s,c,in,lines,spin,atk);
             result->actions.push_back(a);result->inputs.push_back(std::move(in));
+            if(root_paths)result->witnesses.push_back(std::move(local_paths[i]));
         }
     }
     return result;
@@ -610,7 +617,8 @@ EXPORT int tetris_full_search(
 EXPORT int tetris_full_probe(
     const fullsearch::Config* config,const uint16_t* rows,const int32_t* initial,const double* clocks,
     const int32_t* pending,const double* due,int packets,const int32_t* bag,int bag_count,
-    int32_t* actions,uint8_t* boards,float* scalars,float* features,int cap) noexcept {
+    int32_t* actions,uint8_t* boards,float* scalars,float* features,int cap,
+    int root_paths,int include_hold,uint8_t* paths,int path_cap,int32_t* offsets) noexcept {
     using namespace fullsearch;
     try{
         if(!config||!rows||!initial||!clocks||!bag||!actions||!boards||!scalars||!features||
@@ -623,13 +631,16 @@ EXPORT int tetris_full_probe(
         std::copy_n(initial+10,Q,s.queue.begin());
         s.lines=initial[15];s.spin=initial[16];s.attack=initial[17];
         s.clock=clocks[0];s.rate=clocks[1];s.next_lock=clocks[2];
+        s.opponent_height=clocks[3];s.opponent_pending=clocks[4];s.opponent_rate=clocks[5];
         for(int i=0;i<packets;++i)s.pending.push_back({pending[i],due[i]});
         std::copy_n(bag,bag_count,s.bag.begin());s.bag_count=bag_count;
         if(s.piece<0||s.piece>6||s.hold< -1||s.hold>6||s.r<0||s.r>3||s.rate<=0)return -1;
         for(auto p:s.queue)if(p<0||p>6)return -1;
         for(int i=0;i<bag_count;++i)if(bag[i]<0||bag[i]>6)return -1;
-        GeometryWork work;Stats stats;auto e=expand(s,c,work,stats);
+        GeometryWork work;Stats stats;auto e=expand(s,c,work,stats,root_paths!=0,include_hold!=0);
         const int count=static_cast<int>(e->actions.size());if(count>cap)return -1;
+        if(root_paths&&(!paths||!offsets||path_cap<0))return -1;
+        int used=0;if(root_paths)offsets[0]=0;
         for(int i=0;i<count;++i){
             auto a=e->actions[i];I meta[]={a.x,a.y,a.r,a.hold,a.last};
             std::copy_n(meta,5,actions+5*i);
@@ -637,6 +648,10 @@ EXPORT int tetris_full_probe(
             std::copy_n(in.board.begin(),V,boards+V*i);
             std::copy_n(in.scalars.begin(),c.scalar_count,scalars+c.scalar_count*i);
             std::copy_n(in.action.begin(),A,features+A*i);
+            if(root_paths){
+                const auto& seq=e->witnesses[i];if(seq.size()>static_cast<size_t>(path_cap-used))return -1;
+                std::copy(seq.begin(),seq.end(),paths+used);used+=static_cast<int>(seq.size());offsets[i+1]=used;
+            }
         }
         return count;
     }catch(...){return -2;}

@@ -132,6 +132,10 @@ class VersusBoard(AdvEnv):
         return np.asarray(extra, dtype=np.float32)
 
     def get_next_states(self, include_hold=True, *, allow_soft_drop=True, search_only=False):
+        if native_search.full_enabled() and not search_only:
+            from .native_full_search import supports, probe
+            if supports(self):
+                return probe(self,allow_soft_drop,root_paths=True,include_hold=include_hold)
         # All placements (including hold) share the pre-action battle context.
         # Scope the cache to this search so direct board/context changes stay safe.
         self._candidate_context = self._observation_context()
