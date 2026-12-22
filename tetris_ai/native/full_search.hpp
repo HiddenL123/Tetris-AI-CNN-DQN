@@ -565,7 +565,7 @@ EXPORT int tetris_full_search(
         }
         stats->root_count=static_cast<int>(roots.size());std::copy(roots.begin(),roots.end(),root_indices);
         // Hidden cells were already removed by the public adapter.
-        std::vector<Node*> trees;const size_t jobs_count=roots.size()*c.scenarios;
+        std::vector<fullsearch::Node*> trees;const size_t jobs_count=roots.size()*c.scenarios;
         for(int root:roots)for(int j=0;j<c.scenarios;++j){
             (void)root;State state=s;
             std::copy_n(bags+j*bag_count,bag_count,state.bag.begin());
@@ -580,7 +580,7 @@ EXPORT int tetris_full_search(
                 }
                 if(c.batch>0){
                     while(true){
-                        bool active=false;std::vector<Node*> frontier;
+                        bool active=false;std::vector<fullsearch::Node*> frontier;
                         for(auto& job:jobs)if(!job.done){
                             active=true;const int i=job.root;
                             if(auto* next=e.advance(job,ra[i],paths+offsets[i],offsets[i+1]-offsets[i]))frontier.push_back(next);
