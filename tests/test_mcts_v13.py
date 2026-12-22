@@ -32,6 +32,9 @@ class Evaluator(nn.Module):
 
 class V13Tests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(native.configure_packed,native._packed_mode=='1')
+        self.addCleanup(native.configure_arena,native._arena_mode=='1')
+        native.configure_packed(False);native.configure_arena(False)
         for name in ('_mode','_engine','_movegen','_exact_kernels'):
             self.addCleanup(setattr,native,name,getattr(native,name))
         self.addCleanup(native.configure_v12,native._v12_features,native.mcts_precision())

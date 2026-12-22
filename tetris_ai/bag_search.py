@@ -57,8 +57,14 @@ def sampled_board(board,tracker,count,seed,*,packed=False):
     from . import native_search
     result=(board.clone_for_search() if native_search.fast_engine() and hasattr(board,'clone_for_search')
             else copy.deepcopy(board))
-    result.board[:result.hidden_rows]=[[0]*result.BOARD_WIDTH for _ in range(result.hidden_rows)]
-    if packed:
+    from .packed_board import PackedBoard
+    if isinstance(result.board,PackedBoard):
+        rows=result.board.rows.copy()
+        rows[:result.hidden_rows]=0
+        result.board=PackedBoard.from_rows(rows) if packed else np.asarray(PackedBoard.from_rows(rows)).tolist()
+    else:
+        result.board[:result.hidden_rows]=[[0]*result.BOARD_WIDTH for _ in range(result.hidden_rows)]
+    if packed and not isinstance(result.board,PackedBoard):
         from .multiplayer import VersusBoard
         from .packed_board import PackedBoard
         if type(result) is VersusBoard and not hasattr(result,'garbage_origin') and 'KICKS' not in result.__dict__:

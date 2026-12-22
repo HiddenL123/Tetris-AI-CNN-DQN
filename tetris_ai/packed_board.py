@@ -24,7 +24,10 @@ class PackedBoard:
 
     @classmethod
     def from_rows(cls,rows):
-        return cls(np.asarray(rows,dtype=np.uint16).tobytes())
+        a=np.asarray(rows)
+        if a.ndim!=1 or np.any((a<0)|(a>1023)) or not np.issubdtype(a.dtype,np.integer):
+            raise ValueError('Expected a one-dimensional integer row-mask array')
+        return cls(a.astype(np.uint16,copy=False).tobytes())
 
     @classmethod
     def from_dense(cls,board):

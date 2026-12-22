@@ -28,6 +28,9 @@ def group(board,action):
 
 class V12Tests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(native.configure_packed,native._packed_mode=='1')
+        self.addCleanup(native.configure_arena,native._arena_mode=='1')
+        native.configure_packed(False);native.configure_arena(False)
         self.addCleanup(native.configure_v13,native._v13_features)
         native.configure_v13(())
         for name in ('_mode','_engine','_movegen','_exact_kernels'):
