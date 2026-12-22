@@ -100,7 +100,7 @@ class ResidualPolicyValue(DynamicPolicyValue):
         p=d.piece_project(hot)+d.position+self.mask_adapter(canonical[ids])
         norm=self.preview_norm(p)
         p=p+self.preview_attention(norm,norm,norm,need_weights=False)[0]
-        neutral=s.new_zeros(len(board),4)
+        neutral=s.new_zeros((len(board),4))
         ctx=d.context(torch.cat((s[:,7:]/d.scalar_scale[7:],neutral,p.flatten(1)),1))+self.extra_context(extra)
         x=d.stem(torch.cat((board,self.full_coords.expand(len(board),-1,-1,-1)),1))
         x=d.blocks[0](x,ctx)
