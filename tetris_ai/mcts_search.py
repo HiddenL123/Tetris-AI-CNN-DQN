@@ -154,6 +154,7 @@ class Search:
     def prepare_many(self,nodes):
         """Evaluate independent frontier nodes together; preserve each ordering."""
         pending=[]; seen=set(); waiting_by_key={}; duplicates=[]
+        waiting_public={};public_duplicates=[]
         for node in nodes:
             if node.entries is not None or id(node) in seen:continue
             seen.add(id(node));self.check()
@@ -168,6 +169,11 @@ class Search:
                     if len(node.entries):self.assign(node,q)
                     self.timings['expansion_hits']+=1
                     continue
+                if public in waiting_public:
+                    public_duplicates.append((node,waiting_public[public]))
+                    self.timings['expansion_hits']+=1
+                    continue
+                waiting_public[public]=node
                 self.timings['expansion_misses']+=1
             started=time.perf_counter()
             options=dict(allow_soft_drop=self.allow_soft_drop)
@@ -199,8 +205,7 @@ class Search:
                     continue
                 waiting_by_key[key]=node
             pending.append((node,key,public))
-        if not pending:return
-        if self.batch_size:
+        if pending and self.batch_size:
             flat=[e for node,_,_ in pending for e in node.entries]
             values=self.predict(flat,limit=self.batch_size)
             offset=0
@@ -217,6 +222,9 @@ class Search:
         for node,source,public in duplicates:
             self.assign(node,source.q)
             if public is not None:self.expansion_cache.put(public,(node.entries,node.q.copy()))
+        for node,source in public_duplicates:
+            node.entries=source.entries
+            if len(node.entries):self.assign(node,source.q)
 
     def assign(self,node,q):
         node.q=q
