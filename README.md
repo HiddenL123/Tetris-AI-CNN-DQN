@@ -404,3 +404,7 @@ Standard MCTS branches retain immutable uint16 row bitboards, native geometry/re
 ### Full-native MCTS (ABI 7, experimental)
 
 The experimental full-native backend moves standard-board candidate construction, sampled battle state, public bag sampling, transpositions, PUCT/rollout scheduling, and frontier batching into C++. PyTorch remains FP32. Rebuild, run `python -m unittest discover -s tests -p test_native_full.py -v`, and compare using `python -m evaluation.benchmark_full_native --session`. Set `TETRIS_FULL_NATIVE=1` to opt in. See [full-native documentation](docs/full_native.md).
+
+### Selective graph rerooting (ABI 8, experimental)
+
+Retain only the chosen action's reachable lookahead, discard invalid branches as the preview and garbage change, and reuse exact observations/compatible transitions. No accumulating all-position session cache in this mode. Set `TETRIS_FULL_NATIVE=1` and `TETRIS_REROOT=1` after rebuilding and validating. Compare `python -m evaluation.benchmark_reroot --session`; see [reroot documentation](docs/reroot.md).

@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <memory>
 #include <list>
+#include <deque>
 #include <chrono>
 #include <limits>
 #include <stdexcept>
@@ -39,6 +40,7 @@ struct Config {
     const I* attacks; const double* rule_vec;
     int version,scalar_count,max_depth,soft,root_dedup,internal_dedup,geometry,graph,qcache,persistent,coverage;
     int cap,block,garbage,garbage_total,depth,root_width,scenarios,simulations,batch,backup_mean;
+    int reroot,reroot_eligible;
     double recovery,messiness,exploration,temperature,k,alpha,budget_ms;
 };
 struct Stats {
@@ -46,6 +48,8 @@ struct Stats {
     int evaluated_candidates=0,predictions=0,expanded=0,root_duplicates=0,pathless_candidates=0;
     int sample_hits=0,sample_misses=0,frontier_duplicates=0,graph_hits=0,graph_nodes=0,expansion_hits=0,expansion_misses=0;
     int geometry_cache_hits=0,geometry_cache_misses=0;
+    int reroot_matches=0,reroot_nodes=0,reroot_inputs=0,reroot_q_hits=0,reroot_edges=0,reroot_visits=0;
+    int retained_nodes=0,retained_bytes=0;
     int unique_boards=0,unique_public_states=0,unique_sampled_states=0,complete=0,root_count=0,baseline=0,selected=0;
 };
 struct Result { double value=0; I placements=0,generated=0,tsd=0,survived=0; };
@@ -63,7 +67,7 @@ static std::string public_key(const State& s,const Config& c){
     std::string k=board_key(s.rows);
     for(auto v:s.queue)add(k,v);
     for(int v:{s.piece,s.hold,s.x,s.y,s.r,s.last,s.used,s.dead,s.combo,s.b2b})add(k,v);
-    add(k,s.clock);add(k,s.rate);add(k,s.next_lock);
+    add(k,s.clock);add(k,s.rate);add(k,(c.reroot&&c.version<5)?0.:s.next_lock);
     add(k,s.opponent_height);add(k,s.opponent_pending);add(k,s.opponent_rate);
     const size_t n=s.pending.size();add(k,n);
     for(auto p:s.pending){add(k,p.lines);add(k,p.due);}
@@ -96,6 +100,7 @@ template<class T> struct Lru {
     std::list<std::string> order;
     std::unordered_map<std::string,Item> map;
     explicit Lru(size_t n):capacity(n){}
+    void clear(){map.clear();order.clear();}
     T* get(const std::string& k){
         auto it=map.find(k);if(it==map.end())return nullptr;
         order.splice(order.end(),order,it->second.second);return &it->second.first;
@@ -121,10 +126,6 @@ struct GeometryWork {
     Lru<std::shared_ptr<std::vector<Action>>> moves{512};
     Lru<std::shared_ptr<Geometry>> geometry{256};
 };
-struct Session {
-    Lru<double> q{32768};
-    Lru<std::shared_ptr<Expansion>> expansions{128};
-};
 struct Node;
 struct Edge { Node* node=nullptr;double reward=0,total=0;int visits=0; };
 struct Node {
@@ -134,8 +135,73 @@ struct Node {
     std::vector<int> order;
     std::vector<double> prior;
     std::unordered_map<int,Edge> children;
+    // Old exact-horizon statistics are a PUCT warm start, never fresh
+    // rollout results. Keep them separate so evidence is not counted twice.
+    std::unordered_map<int,std::pair<int,double>> warm;
+    int warm_visits=0;
     Node(State state,int left):s(std::move(state)),remaining(left){}
 };
+struct Session {
+    Lru<double> q{32768};
+    Lru<std::shared_ptr<Expansion>> expansions{128};
+    // Only the previous selected action's reachable successors survive.
+    std::vector<std::unique_ptr<Node>> retained;
+    std::vector<Node*> retained_roots;
+    void drop_graph(){retained_roots.clear();retained.clear();}
+};
+static bool complete_expansion(const Node& n){
+    return n.expansion&&n.expansion->inputs.size()==n.expansion->actions.size()&&
+           n.expansion->q.size()==n.expansion->actions.size();
+}
+static bool same_action(const Action& a,const Action& b){
+    return a.x==b.x&&a.y==b.y&&a.r==b.r&&a.hold==b.hold&&a.last==b.last;
+}
+static bool same_last(const State& a,const State& b){
+    return a.lines==b.lines&&a.spin==b.spin&&a.attack==b.attack;
+}
+static bool same_draws(const State& a,const State& b,int count){
+    if(count<0||a.bag_count-a.draw<count||b.bag_count-b.draw<count)return false;
+    return std::equal(a.bag.begin()+a.draw,a.bag.begin()+a.draw+count,b.bag.begin()+b.draw);
+}
+// Both states must already have identical full public context. A new
+// scenario keeps its own unknown tail/RNG; do not replace fresh samples.
+static bool exact_horizon(const Node& old,const Node& now){
+    return old.remaining==now.remaining&&same_last(old.s,now.s)&&
+           same_draws(old.s,now.s,2*now.remaining+2)&&
+           (now.s.pending.empty()||old.s.rng==now.s.rng);
+}
+static size_t retained_size(const Node& n){
+    size_t bytes=sizeof(Node)+n.s.pending.capacity()*sizeof(Packet)
+        +n.order.capacity()*sizeof(int)+n.prior.capacity()*sizeof(double)
+        +n.children.size()*(sizeof(Edge)+sizeof(int)+48);
+    if(n.expansion)bytes+=sizeof(Expansion)+n.expansion->actions.capacity()*sizeof(Action)
+        +n.expansion->inputs.capacity()*sizeof(Input)+n.expansion->q.capacity()*sizeof(double)
+        +n.expansion->witnesses.capacity()*sizeof(std::string);
+    // Deliberately charge shared expansion allocations per node.
+    return bytes;
+}
+// Copy a previously calculated deterministic transition only when its
+// required draws and (if garbage arrived) RNG are identical. Absolute
+// counters and the unseen continuation belong to the new scenario.
+static bool reuse_transition(const Node& old,const Edge& edge,const State& now,const Config& c,State& out){
+    if(!edge.node||old.s.dead||now.dead||edge.node->s.dead||!same_last(old.s,now))return false;
+    const auto& after=edge.node->s;
+    const int draws=after.draw-old.s.draw;
+    if(draws<1||draws>2||!same_draws(old.s,now,draws))return false;
+    if(after.received&&old.s.rng!=now.rng)return false;
+    out=after;
+    out.bag=now.bag;out.bag_count=now.bag_count;out.draw=now.draw+draws;
+    out.rng=after.received?after.rng:now.rng;
+    if(c.version<5)out.next_lock=now.next_lock;
+    out.step=now.step+(after.step-old.s.step);
+    out.generated_total=now.generated_total+(after.generated_total-old.s.generated_total);
+    out.sent_total=now.sent_total+(after.sent_total-old.s.sent_total);
+    out.cancelled_total=now.cancelled_total+(after.cancelled_total-old.s.cancelled_total);
+    out.received_total=now.received_total+(after.received_total-old.s.received_total);
+    out.clear_total=now.clear_total+(after.clear_total-old.s.clear_total);
+    out.score=now.score+(after.score-old.s.score);
+    return true;
+}
 static const I* shape(const Config& c,int piece,int rot=0){return c.shapes+32*piece+8*rot;}
 static bool valid(const State& s,const Config& c,int piece,int x,int y,int r){
     auto p=shape(c,piece,r);
@@ -339,11 +405,138 @@ struct Engine {
     std::vector<std::unique_ptr<Node>> nodes;
     std::unordered_map<std::string,Node*> graph;
     std::unordered_set<std::string> boards,publics,sampled;
+    std::unordered_map<std::string,std::vector<const Node*>> old_index;
+    std::unordered_set<std::string> seeded_q;
     Engine(const Config& cfg,Session& mem,Stats& st,Evaluate ev,Guard gd,void* u):
         c(cfg),session(mem),stats(st),evaluate(ev),guard(gd),user(u){}
     void check(bool budget=true){
         if(guard&&guard(user))throw std::runtime_error("guard");
         if(budget&&c.budget_ms>0&&ms(started)>=c.budget_ms)throw Stopped{};
+    }
+    void begin_reroot(const State& observed){
+        if(!c.reroot){session.drop_graph();return;}
+        // No cross-game/all-position LRU in selective mode. Only retained
+        // lookahead nodes may supply cross-placement neural evaluations.
+        session.q.clear();session.expansions.clear();
+        if(!c.reroot_eligible||!c.graph){session.drop_graph();return;}
+        const auto t=Clock::now();
+        const auto key=public_key(observed,c);
+        std::deque<const Node*> worklist;
+        for(const auto* root:session.retained_roots)
+            if(root&&!root->s.dead&&public_key(root->s,c)==key&&same_last(root->s,observed)){
+                ++stats.reroot_matches;worklist.push_back(root);
+            }
+        if(worklist.empty()){
+            session.drop_graph();stats.cache_ms+=ms(t);return;
+        }
+        std::unordered_set<const Node*> seen;
+        while(!worklist.empty()){
+            auto* n=worklist.front();worklist.pop_front();
+            if(!seen.insert(n).second)continue;
+            old_index[public_key(n->s,c)].push_back(n);
+            for(const auto& kv:n->children)if(kv.second.node)worklist.push_back(kv.second.node);
+        }
+        // The live root has executable witnesses and possibly redundant
+        // actions; seed only exact observation keys, not action indices.
+        if(auto it=old_index.find(key);it!=old_index.end())
+            for(const auto* n:it->second)if(complete_expansion(*n))
+                for(size_t i=0;i<n->expansion->inputs.size();++i){
+                    auto k=input_key(n->expansion->inputs[i],c.scalar_count);
+                    session.q.put(k,n->expansion->q[i]);seeded_q.insert(std::move(k));
+                }
+        stats.cache_ms+=ms(t);
+    }
+    void graft(Node& n){
+        if(old_index.empty())return;
+        const auto t=Clock::now();
+        auto it=old_index.find(public_key(n.s,c));
+        if(it==old_index.end()){stats.cache_ms+=ms(t);return;}
+        for(const auto* old:it->second)if(complete_expansion(*old)){
+            n.expansion=old->expansion;assign(n);
+            ++stats.reroot_nodes;stats.reroot_inputs+=static_cast<int>(n.expansion->inputs.size());
+            break;
+        }
+        // A shifted depth normally invalidates the old value backups.
+        // Only identical remaining horizon AND relevant sampled future
+        // allow old visits/returns to inform selection. Never pool scenarios.
+        if(n.expansion)for(const auto* old:it->second)
+            if(old->expansion==n.expansion&&exact_horizon(*old,n)){
+                for(const auto& kv:old->children)if(kv.second.visits>0){
+                    n.warm.emplace(kv.first,std::make_pair(kv.second.visits,kv.second.total));
+                    n.warm_visits+=kv.second.visits;
+                }
+                stats.reroot_visits+=n.warm_visits;break;
+            }
+        stats.cache_ms+=ms(t);
+    }
+    bool old_transition(const Node& n,int index,const Action& a,State& out){
+        if(old_index.empty())return false;
+        auto it=old_index.find(public_key(n.s,c));
+        if(it==old_index.end())return false;
+        for(const auto* old:it->second){
+            if(!complete_expansion(*old))continue;
+            // Exact public state implies the same internal action order.
+            // Still check the action tuple before using a stored edge.
+            if(index<0||static_cast<size_t>(index)>=old->expansion->actions.size()||
+               !same_action(a,old->expansion->actions[index]))continue;
+            auto edge=old->children.find(index);
+            if(edge!=old->children.end()&&reuse_transition(*old,edge->second,n.s,c,out)){
+                ++stats.reroot_edges;return true;
+            }
+        }
+        return false;
+    }
+    void retain(const std::vector<Node*>& trees,const std::vector<int>& roots,int selected){
+        // No raw pointers escape except edges between nodes owned by the
+        // retained graph. A strict node cap and approximate byte cap bound
+        // memory, irrespective of episode length or position universe.
+        const auto t=Clock::now();
+        session.drop_graph();
+        if(!c.reroot)return;
+        if(!c.reroot_eligible||!c.graph||!stats.complete){session.q.clear();session.expansions.clear();return;}
+        auto selected_it=std::find(roots.begin(),roots.end(),selected);
+        if(selected_it==roots.end())return;
+        const size_t offset=static_cast<size_t>(selected_it-roots.begin())*c.scenarios;
+        std::deque<Node*> todo;
+        std::vector<Node*> candidates;
+        for(int j=0;j<c.scenarios;++j){
+            auto it=trees[offset+j]->children.find(selected);
+            if(it!=trees[offset+j]->children.end()&&it->second.node&&!it->second.node->s.dead){
+                candidates.push_back(it->second.node);todo.push_back(it->second.node);
+            }
+        }
+        constexpr size_t max_nodes=512,max_bytes=16u*1024u*1024u;
+        std::unordered_set<Node*> kept;
+        size_t bytes=0;
+        while(!todo.empty()&&kept.size()<max_nodes){
+            Node* n=todo.front();todo.pop_front();
+            if(kept.count(n))continue;
+            const size_t cost=retained_size(*n);
+            if(cost>max_bytes-bytes)continue;
+            kept.insert(n);bytes+=cost;
+            std::vector<int> order;
+            for(const auto& kv:n->children)if(kv.second.node)order.push_back(kv.first);
+            std::sort(order.begin(),order.end());
+            for(int a:order)todo.push_back(n->children.at(a).node);
+        }
+        for(auto* n:candidates)if(kept.count(n)&&
+            std::find(session.retained_roots.begin(),session.retained_roots.end(),n)==session.retained_roots.end())
+            session.retained_roots.push_back(n);
+        for(auto& n:nodes)if(n&&kept.count(n.get())){
+            for(auto it=n->children.begin();it!=n->children.end();){
+                if(it->second.node&&!kept.count(it->second.node))it=n->children.erase(it);
+                else ++it;
+            }
+            // Do not carry inherited priors forward recursively.
+            n->warm.clear();n->warm_visits=0;
+            session.retained.push_back(std::move(n));
+        }
+        // Intra-decision LRU data outside the selected reachable subgraph
+        // is not retained between placements.
+        session.q.clear();session.expansions.clear();
+        stats.retained_nodes=static_cast<int>(session.retained.size());
+        stats.retained_bytes=static_cast<int>(bytes);
+        stats.cache_ms+=ms(t);
     }
     Node* make(State s,int remaining,bool root=false){
         if(!root&&(c.graph||c.coverage)){
@@ -354,7 +547,7 @@ struct Engine {
                 if(it!=graph.end()){++stats.graph_hits;stats.cache_ms+=ms(t);return it->second;}
                 nodes.push_back(std::make_unique<Node>(std::move(s),remaining));auto* n=nodes.back().get();
                 if(graph.size()<8192){graph.emplace(std::move(key),n);++stats.graph_nodes;}
-                stats.cache_ms+=ms(t);return n;
+                stats.cache_ms+=ms(t);graft(*n);return n;
             }
             stats.cache_ms+=ms(t);
         }
@@ -370,7 +563,11 @@ struct Engine {
         for(size_t i=0;i<inputs.size();++i){
             if(c.qcache){
                 auto key=input_key(*inputs[i],c.scalar_count);
-                if(auto* q=session.q.get(key)){out[i]=*q;++stats.sample_hits;continue;}
+                if(auto* q=session.q.get(key)){
+                    out[i]=*q;++stats.sample_hits;
+                    if(seeded_q.count(key))++stats.reroot_q_hits;
+                    continue;
+                }
                 auto it=waiting.find(key);
                 if(it!=waiting.end()){scatter[it->second].push_back(i);++stats.frontier_duplicates;continue;}
                 waiting.emplace(key,pending.size());keys.push_back(std::move(key));++stats.sample_misses;
@@ -450,7 +647,8 @@ struct Engine {
     Edge& child(Node& n,int i,const Action& a,const uint8_t* witness=nullptr,int len=0){
         if(auto it=n.children.find(i);it!=n.children.end())return it->second;
         auto t=Clock::now();State s=n.s;Edge edge;
-        if(!transition(s,c,a,witness,len))edge.reward=-10.;
+        const bool reused=!witness&&old_transition(n,i,a,s);
+        if(!reused&&!transition(s,c,a,witness,len))edge.reward=-10.;
         else{
             edge.reward=std::min(1.,.05*s.sent+.025*s.cancelled)-10.*s.dead;
             stats.simulation_ms+=ms(t);edge.node=make(std::move(s),n.remaining-1);t=Clock::now();
@@ -459,13 +657,16 @@ struct Engine {
         return n.children.emplace(i,edge).first->second;
     }
     int select(const Node& n) const{
-        if(!n.visits)return n.order[0];
-        const int allowed=static_cast<int>(std::min<double>(n.order.size(),std::max(1.,std::ceil(c.k*std::pow(n.visits+1.,c.alpha)))));
+        const int node_visits=n.visits+n.warm_visits;
+        if(!node_visits)return n.order[0];
+        const int allowed=static_cast<int>(std::min<double>(n.order.size(),std::max(1.,std::ceil(c.k*std::pow(node_visits+1.,c.alpha)))));
         int best=-1;double top=0;
         for(int j=0;j<allowed;++j){
-            const int i=n.order[j];int visits=0;double q=n.expansion->q[i]+n.expansion->potential;
-            if(auto it=n.children.find(i);it!=n.children.end()&&(visits=it->second.visits))q=it->second.total/visits;
-            q+=c.exploration*n.prior[i]*std::sqrt(double(n.visits))/(1+visits);
+            const int i=n.order[j];int visits=0;double total=0,q=n.expansion->q[i]+n.expansion->potential;
+            if(auto it=n.children.find(i);it!=n.children.end()){visits=it->second.visits;total=it->second.total;}
+            if(auto it=n.warm.find(i);it!=n.warm.end()){visits+=it->second.first;total+=it->second.second;}
+            if(visits)q=total/visits;
+            q+=c.exploration*n.prior[i]*std::sqrt(double(node_visits))/(1+visits);
             if(best<0||q>top){best=i;top=q;}
         }
         return best;
@@ -540,6 +741,7 @@ EXPORT int tetris_full_search(
         if(s.piece<0||s.piece>6||s.hold< -1||s.hold>6||s.r<0||s.r>3||s.rate<=0)return -1;
         for(int x:s.queue)if(x<0||x>6)return -1;
         for(int i=0;i<c.scenarios*bag_count;++i)if(bags[i]<0||bags[i]>6)return -1;
+        e.begin_reroot(s);
         std::vector<Action> ra;std::vector<Input> root_inputs(root_count);std::vector<const Input*> inputs;
         for(int i=0;i<root_count;++i){
             const I* a=actions+5*i;
@@ -610,7 +812,7 @@ EXPORT int tetris_full_search(
                 scores[i]=score/c.scenarios;if(scores[i]>best){best=scores[i];stats->selected=roots[i];}
             }
         }
-        e.coverage_done();return 0;
+        e.coverage_done();e.retain(trees,roots,stats->selected);return 0;
     }catch(...){return -2;}
 }
 

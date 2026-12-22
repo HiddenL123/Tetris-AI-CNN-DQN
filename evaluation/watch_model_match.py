@@ -314,7 +314,9 @@ class ViewerMCTS:
               f' | evals {report["evaluated_candidates"]} | pathless {report["pathless_candidates"]}'
               f' | geometry hits {report["geometry_cache_hits"]}'
               f' | Q hits {report["sample_hits"]+report["frontier_duplicates"]}'
-              f' | graph hits {report["graph_hits"]} | expansion hits {report["expansion_hits"]}',flush=True)
+              f' | graph hits {report["graph_hits"]} | expansion hits {report["expansion_hits"]}'
+              f' | reroot matches {report.get("reroot_matches",0)} | reused nodes {report.get("reroot_nodes",0)}'
+              f' | retained nodes {report.get("retained_nodes",0)}',flush=True)
         return action
 
 

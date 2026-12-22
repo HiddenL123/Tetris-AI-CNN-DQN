@@ -14,7 +14,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-EXPORT int tetris_search_abi() { return 7; }
+EXPORT int tetris_search_abi() { return 8; }
 
 struct Node {
     int x, y, rotation, last, depth, parent;

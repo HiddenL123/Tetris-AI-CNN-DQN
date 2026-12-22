@@ -32,6 +32,8 @@ class NativeFullTests(unittest.TestCase):
         self.addCleanup(native.configure_packed,native._packed_mode=='1')
         self.addCleanup(native.configure_arena,native._arena_mode=='1')
         self.addCleanup(native.configure_full,native._full_mode=='1')
+        self.addCleanup(native.configure_reroot,native._reroot_mode=='1')
+        native.configure_reroot(False)
         self.addCleanup(native.clear_move_cache);self.addCleanup(native.clear_geometry_cache)
         try:native.set_backend('native')
         except RuntimeError as e:self.skipTest(str(e))
