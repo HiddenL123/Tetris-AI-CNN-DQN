@@ -17,7 +17,7 @@ from .bag_search import blind_states, sampled_board
 from . import native_search
 from .multiplayer import VersusBoard
 from .packed_board import PackedBoard
-from .search_cache import BoundedCache, candidate_key, expansion_key, graph_key, model_stamp
+from .search_cache import BoundedCache, candidate_key, compact_board, expansion_key, graph_key, model_stamp
 
 GAMMA=.99
 
@@ -62,7 +62,7 @@ class Deadline(Exception):
 
 
 class Search:
-    def __init__(self,model,device,temperature,exploration,k,alpha,deadline,batch_size=0,cache=None,guard=None,allow_soft_drop=True):
+    def __init__(self,model,device,temperature,exploration,k,alpha,deadline,batch_size=0,cache=None,guard=None,allow_soft_drop=True,measure_coverage=False):
         self.model=model;self.device=device;self.temperature=temperature
         self.exploration=exploration;self.k=k;self.alpha=alpha;self.deadline=deadline
         self.expanded=0;self.predictions=0
@@ -75,6 +75,7 @@ class Search:
         self.expansion_cache=cache.expansions if cache is not None and native_search.v13_enabled('persistent') else None
         self.graph={} if native_search.v13_enabled('graph') else None
         self.arena=native_search.NativeArena() if native_search.arena_enabled() else None
+        self.coverage=(set(),set(),set()) if measure_coverage else None
         self.timings=dict(candidate_ms=0.,inference_ms=0.,simulation_ms=0.,cache_hits=0,evaluated_candidates=0,
                           cache_ms=0.,pathless_candidates=0,root_duplicates=0,
                           sample_hits=0,sample_misses=0,frontier_duplicates=0,
@@ -138,10 +139,17 @@ class Search:
         return type(board) is VersusBoard and not hasattr(board,'garbage_origin') and 'KICKS' not in board.__dict__
 
     def intern(self,board,rng,remaining):
-        if self.graph is None or not self.standard(board):
-            return Node(board,rng,remaining=remaining)
+        standard=self.standard(board)
         started=time.perf_counter()
-        key=graph_key(board,rng,remaining,self.allow_soft_drop)
+        key=graph_key(board,rng,remaining,self.allow_soft_drop) if standard and (self.graph is not None or self.coverage is not None) else None
+        if self.coverage is not None and standard:
+            public=expansion_key(board,self.allow_soft_drop)
+            self.coverage[0].add(compact_board(board.board))
+            self.coverage[1].add(public)
+            if key is not None:self.coverage[2].add(key)
+        if self.graph is None or not standard:
+            if self.coverage is not None:self.timings['cache_ms']+=(time.perf_counter()-started)*1000.
+            return Node(board,rng,remaining=remaining)
         existing=self.graph.get(key) if key is not None else None
         if existing is not None:
             self.timings['graph_hits']+=1
@@ -411,7 +419,7 @@ def distinct_roots(board,entries,q,count):
 
 def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenarios=2,
            seed=0,*,simulations=4,exploration=.8,temperature=.15,widen_k=2.,widen_alpha=.5,
-           time_limit_ms=None,root_backup='max',batch_size=0,cache=None,guard=None,allow_soft_drop=True):
+           time_limit_ms=None,root_backup='max',batch_size=0,cache=None,guard=None,allow_soft_drop=True,measure_coverage=False):
     """PUCT inside each root/scenario tree; complete equal-budget rounds.
 
     Max of sampled returns per scenario matches beam's optimistic objective;
@@ -431,7 +439,7 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     if cache is None and native_search.fast_engine():cache=EvaluationCache(128)
     if cache is not None and any(native_search.v13_enabled(f) for f in native_search.V13_FEATURES):
         cache.bind(model,device)
-    search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None,batch_size,cache,guard,allow_soft_drop)
+    search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None,batch_size,cache,guard,allow_soft_drop,measure_coverage)
     q=search.predict(entries);baseline=int(q.argmax())
     roots,search.timings['root_duplicates']=distinct_roots(board,entries,q,root_width)
     deadline=None if time_limit_ms is None else started+time_limit_ms/1000.
@@ -464,7 +472,9 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
         selected=int(roots[int(np.argmax(scores))])
     else:selected=baseline
     geometry_after=native_search.geometry_cache_info()
+    coverage=tuple(map(len,search.coverage)) if search.coverage is not None else (0,0,0)
     return selected,dict(method='mcts',baseline=baseline,roots=[int(i) for i in roots],
+        unique_boards=coverage[0],unique_public_states=coverage[1],unique_sampled_states=coverage[2],
         geometry_cache_hits=geometry_after.hits-geometry_before.hits,
         geometry_cache_misses=geometry_after.misses-geometry_before.misses,
         scores=scores,root_details=details,expanded=search.expanded,predictions=search.predictions,

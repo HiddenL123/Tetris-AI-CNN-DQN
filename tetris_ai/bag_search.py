@@ -71,7 +71,7 @@ def sampled_board(board,tracker,count,seed,*,packed=False):
 
 def choose(board,entries,model,tracker,device='cpu',depth=7,width=2,root_width=3,scenarios=2,seed=0,*,batch_size=0,
            attack_scale=1.,leaf_scale=1.,greedy_mix=0.,hole_cost=0.,reuse=False,method='beam',simulations=4,exploration=.8,temperature=.15,
-           widen_k=2.,widen_alpha=.5,time_limit_ms=None,root_backup='max',cache=None):
+           widen_k=2.,widen_alpha=.5,time_limit_ms=None,root_backup='max',cache=None,measure_coverage=False):
     """Optional inference variants. Reuse is scoped to a single decision and frozen policy."""
     if method=='mcts':
         from .mcts_search import choose as mcts_choose
@@ -79,9 +79,9 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,width=2,root_width=3
             raise ValueError('Beam-specific options not supported by MCTS')
         return mcts_choose(board,entries,model,tracker,device,depth,root_width,scenarios,seed,
                            simulations=simulations,exploration=exploration,temperature=temperature,
-                           widen_k=widen_k,widen_alpha=widen_alpha,time_limit_ms=time_limit_ms,root_backup=root_backup,batch_size=batch_size,cache=cache)
+                           widen_k=widen_k,widen_alpha=widen_alpha,time_limit_ms=time_limit_ms,root_backup=root_backup,batch_size=batch_size,cache=cache,measure_coverage=measure_coverage)
     if method!='beam':raise ValueError('Unknown planner')
-    if cache is not None:raise ValueError('Session cache supported only by MCTS')
+    if cache is not None or measure_coverage:raise ValueError('Session cache and coverage supported only by MCTS')
     if time_limit_ms is not None:raise ValueError('Time budget is supported by MCTS only')
     if getattr(model,'algorithm',None)=='ppo':
         raise ValueError('PPO policy logits are not Q-values; PPO search integration is not implemented')
