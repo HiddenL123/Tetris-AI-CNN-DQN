@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from .tetris import TETROMINOS, TSPIN_CHECK
+from .packed_board import PackedBoard
 
 SOURCE = Path(__file__).with_name('native') / 'search.cpp'
 # Use the verified local module when available; fresh checkouts work in Python.
@@ -69,6 +70,32 @@ def v13_enabled(feature):
     return feature in _v13_features and fast_engine()
 
 
+_packed_mode=os.environ.get('TETRIS_PACKED_SEARCH','1')
+if _packed_mode not in ('0','1'):raise ValueError('TETRIS_PACKED_SEARCH must be 0 or 1')
+
+
+def configure_packed(enabled):
+    global _packed_mode
+    _packed_mode='1' if enabled else '0'
+
+
+def packed_enabled():
+    return _packed_mode=='1' and fast_engine() and exact_kernels() and movegen()=='bitparallel'
+
+
+_arena_mode=os.environ.get('TETRIS_NATIVE_ARENA','1')
+if _arena_mode not in ('0','1'):raise ValueError('TETRIS_NATIVE_ARENA must be 0 or 1')
+
+
+def configure_arena(enabled):
+    global _arena_mode
+    _arena_mode='1' if enabled else '0'
+
+
+def arena_enabled():
+    return _arena_mode=='1' and fast_engine()
+
+
 def library_path():
     digest = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
     suffix = '.dll' if sys.platform == 'win32' else ('.dylib' if sys.platform == 'darwin' else '.so')
@@ -83,7 +110,7 @@ def _load():
             lib = ctypes.CDLL(str(library_path()))
             lib.tetris_search_abi.argtypes = []
             lib.tetris_search_abi.restype = ctypes.c_int
-            if lib.tetris_search_abi() != 5:
+            if lib.tetris_search_abi() != 6:
                 raise OSError('Native search ABI mismatch; rebuild the module')
             byte_array = np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')
             int_array = np.ctypeslib.ndpointer(dtype=np.int32, flags='C_CONTIGUOUS')
@@ -108,6 +135,28 @@ def _load():
                 integer,integer,integer,integer,integer,ctypes.c_double,ctypes.c_double,
                 ctypes.POINTER(ctypes.c_uint64),int_array]
             lib.tetris_search_garbage.restype=integer
+            row_array=np.ctypeslib.ndpointer(dtype=np.uint16,flags='C_CONTIGUOUS')
+            lib.tetris_enumerate_rows.argtypes=[row_array,*lib.tetris_enumerate_bitparallel.argtypes[1:]]
+            lib.tetris_candidate_rows.argtypes=[row_array,*lib.tetris_candidate_geometry.argtypes[1:]]
+            lib.tetris_lock_rows.argtypes=[row_array,*lib.tetris_lock_geometry.argtypes[1:8],row_array,int_array]
+            lib.tetris_garbage_rows.argtypes=[row_array,*lib.tetris_search_garbage.argtypes[1:]]
+            lib.tetris_rows_health.argtypes=[row_array,integer,integer,int_array]
+            lib.tetris_replay_rows.argtypes=[row_array,*lib.tetris_replay_landing.argtypes[1:]]
+            lib.tetris_replay_rows.restype=integer
+            for name in ('tetris_enumerate_rows','tetris_candidate_rows','tetris_lock_rows','tetris_garbage_rows','tetris_rows_health'):
+                getattr(lib,name).restype=integer
+            pointer=ctypes.c_void_p
+            double_ptr=ctypes.POINTER(ctypes.c_double)
+            lib.tetris_arena_create.argtypes=[integer];lib.tetris_arena_create.restype=pointer
+            lib.tetris_arena_destroy.argtypes=[pointer];lib.tetris_arena_destroy.restype=None
+            lib.tetris_arena_node.argtypes=[pointer];lib.tetris_arena_node.restype=integer
+            lib.tetris_arena_edge.argtypes=[pointer,integer,integer,ctypes.c_double];lib.tetris_arena_edge.restype=integer
+            lib.tetris_arena_select.argtypes=[pointer,integer,int_array,double_array,double_array,integer,*([ctypes.c_double]*4)]
+            lib.tetris_arena_select.restype=integer
+            lib.tetris_arena_backup.argtypes=[pointer,int_array,integer,ctypes.c_double,ctypes.c_double,double_ptr]
+            lib.tetris_arena_backup.restype=integer
+            lib.tetris_arena_edge_stats.argtypes=[pointer,integer,ctypes.POINTER(integer),double_ptr]
+            lib.tetris_arena_edge_stats.restype=integer
             _library = lib
         except (OSError, AttributeError) as error:
             _load_error = str(error)
@@ -154,7 +203,8 @@ def engine_config():
     return dict(engine=_engine,backend=actual,movegen=movegen() if actual=='native' else 'python',
                 exact_kernels=bool(actual=='native' and _exact_kernels),
                 search_rng='splitmix64' if fast_engine() else 'python-mt19937',
-                abi=5 if actual=='native' else None,
+                abi=6 if actual=='native' else None,
+                packed_search=packed_enabled(),native_arena=arena_enabled(),
                 v12_features=sorted(_v12_features) if fast_engine() else [],
                 mcts_precision=_mcts_precision,
                 v13_features=sorted(_v13_features) if fast_engine() else [],
@@ -212,7 +262,9 @@ def _kick_key(env):
 
 
 def _enumerate_impl(data,height,width,shape_key,kick_key,x,y,r,rotate,depth,bits,soft,initial_rotate,with_paths):
-    board=np.frombuffer(data,dtype=np.uint8).reshape(height,width)
+    packed=width==10 and len(data)==height*2
+    board=np.frombuffer(data,dtype=np.uint16 if packed else np.uint8)
+    if not packed:board=board.reshape(height,width)
     shapes=_shape_array(shape_key);kicks,counts=_kick_arrays(kick_key)
     capacity=(height+8)*(width+8)*4*3
     metadata=np.empty((capacity,6),dtype=np.int32)
@@ -220,7 +272,8 @@ def _enumerate_impl(data,height,width,shape_key,kick_key,x,y,r,rotate,depth,bits
     paths=np.empty(max(1,path_capacity),dtype=np.uint8)
     params=(board,height,width,shapes,kicks,counts,x,y,r,rotate,depth)
     if bits:
-        count=_library.tetris_enumerate_bitparallel(*params,int(soft),int(initial_rotate),metadata,capacity,paths,path_capacity)
+        fn=_library.tetris_enumerate_rows if packed else _library.tetris_enumerate_bitparallel
+        count=fn(*params,int(soft),int(initial_rotate),metadata,capacity,paths,path_capacity)
     else:
         count=_library.tetris_enumerate(*params,metadata,capacity,paths,len(paths))
     if count<0:raise RuntimeError(f'Native placement search failed with status {count}')
@@ -240,8 +293,13 @@ def _enumerate(env,soft,with_paths=True):
     if backend()=='python':return None
     if not 0<=env.MAX_DEPTH<=64 or not env.is_valid_position(
         TETROMINOS[env.current_piece][env.current_rotation],env.current_pos):return None
-    board=np.ascontiguousarray(np.asarray(env.board)==env.MAP_BLOCK,dtype=np.uint8)
-    height,width=board.shape
+    if isinstance(env.board,PackedBoard) and movegen()=='bitparallel':
+        height,width=len(env.board),10
+        data=env.board.data
+    else:
+        board=np.ascontiguousarray(np.asarray(env.board)==env.MAP_BLOCK,dtype=np.uint8)
+        height,width=board.shape
+        data=board.tobytes()
     if not (4<=height<=128 and 4<=width<=128):return None
     bits=movegen()=='bitparallel' and width==10 and height<=60
     if not soft and not bits:return None
@@ -252,7 +310,7 @@ def _enumerate(env,soft,with_paths=True):
     if shapes.shape!=(4,4,2) or np.any(shapes<0) or np.any(shapes>3):return None
     kicks=_kick_key(env)
     if kicks is None:return None
-    params=(board.tobytes(),height,width,shape_key,kicks,*map(int,env.current_pos),
+    params=(data,height,width,shape_key,kicks,*map(int,env.current_pos),
             env.current_rotation//90,int(env.current_piece!=6),env.MAX_DEPTH,bits,soft,
             bool(not soft and env.last_move=='rotate'),with_paths)
     fn=_cached_enumerate if fast_engine() else _enumerate_impl
@@ -297,13 +355,16 @@ def exact_kernels():
 
 
 def _geometry_impl(data,height,hidden,shape_key,poses):
-    board=np.frombuffer(data,dtype=np.uint8).reshape(height,10)
+    packed=len(data)==height*2
+    board=np.frombuffer(data,dtype=np.uint16 if packed else np.uint8)
+    if not packed:board=board.reshape(height,10)
     shapes=_shape_array(shape_key)
     count=len(poses)
     placed=np.empty((count,height,10),dtype=np.uint8)
     cleared=np.empty_like(placed)
     stats=np.empty((count,4),dtype=np.int32)
-    status=_library.tetris_candidate_geometry(board,height,hidden,shapes,
+    fn=_library.tetris_candidate_rows if packed else _library.tetris_candidate_geometry
+    status=fn(board,height,hidden,shapes,
                 np.asarray(poses,dtype=np.int32),count,placed,cleared,stats)
     if status!=0:raise RuntimeError(f'Native candidate geometry failed with status {status}')
     return placed,cleared,stats
@@ -326,13 +387,16 @@ def geometry_cache_info():
 
 def candidate_geometry(env, placements):
     if not exact_kernels() or not placements:return None
-    board=np.asarray(env.board)
-    if board.ndim!=2 or board.shape[1]!=10 or np.any((board!=0)&(board!=1)):return None
-    board=np.ascontiguousarray(board,dtype=np.uint8)
-    height=len(board)
+    if isinstance(env.board,PackedBoard):
+        height=len(env.board);data=env.board.data
+    else:
+        board=np.asarray(env.board)
+        if board.ndim!=2 or board.shape[1]!=10 or np.any((board!=0)&(board!=1)):return None
+        board=np.ascontiguousarray(board,dtype=np.uint8)
+        height=len(board);data=board.tobytes()
     if not 4<=height<=128 or not 0<=env.hidden_rows<height:return None
     poses=tuple((p[0],p[1],r//90) for p,r,_,_ in placements)
-    args=(board.tobytes(),height,env.hidden_rows,_shape_key(env.current_piece))
+    args=(data,height,env.hidden_rows,_shape_key(env.current_piece))
     if not v12_enabled('geometry') or height!=22 or len(poses)>512:
         return _geometry_impl(*args,poses)
     # Geometry is independent of queue, hold history, rules, and RNG.
@@ -347,11 +411,15 @@ def candidate_geometry(env, placements):
 def replay_landing(env, sequence):
     if not exact_kernels() or not sequence or any(k not in ('a','d','s','q','e',' ') for k in sequence):
         return None
-    board = np.asarray(env.board)
-    if board.ndim != 2 or board.shape[1] != 10:
-        return None
-    board = np.ascontiguousarray(board == env.MAP_BLOCK,dtype=np.uint8)
-    height,width = board.shape
+    packed=isinstance(env.board,PackedBoard)
+    if packed:
+        board=env.board.rows;height,width=len(board),10
+    else:
+        board = np.asarray(env.board)
+        if board.ndim != 2 or board.shape[1] != 10:
+            return None
+        board = np.ascontiguousarray(board == env.MAP_BLOCK,dtype=np.uint8)
+        height,width = board.shape
     if env.current_rotation not in (0,90,180,270):
         return None
     shapes=_shapes(env.current_piece)
@@ -360,7 +428,8 @@ def replay_landing(env, sequence):
     kicks,counts=_kick_arrays(key)
     seq=np.frombuffer(''.join(sequence).encode('ascii'),dtype=np.uint8)
     result=np.empty(4,dtype=np.int32)
-    status=_library.tetris_replay_landing(board,height,width,shapes,kicks,counts,
+    fn=_library.tetris_replay_rows if packed else _library.tetris_replay_landing
+    status=fn(board,height,width,shapes,kicks,counts,
         *map(int,env.current_pos),env.current_rotation//90,int(env.current_piece!=6),seq,len(seq),result)
     if status==-1:
         return None
@@ -375,18 +444,22 @@ def replay_landing(env, sequence):
 def lock_geometry(env):
     """Native grounded lock; returns cleared board, lines, spin and perfect flag."""
     if not fast_engine():return None
-    board=np.asarray(env.board)
-    if board.ndim!=2 or board.shape[1]!=10 or not 4<=len(board)<=60 or np.any((board!=0)&(board!=1)):
-        return None
-    board=np.ascontiguousarray(board,dtype=np.uint8)
+    packed=isinstance(env.board,PackedBoard)
+    if packed:board=env.board.rows
+    else:
+        board=np.asarray(env.board)
+        if board.ndim!=2 or board.shape[1]!=10 or not 4<=len(board)<=60 or np.any((board!=0)&(board!=1)):
+            return None
+        board=np.ascontiguousarray(board,dtype=np.uint8)
     out=np.empty_like(board);stats=np.empty(3,dtype=np.int32)
     shape=_shapes(env.current_piece)[env.current_rotation//90]
     corners=np.asarray(TSPIN_CHECK[env.current_rotation],dtype=np.int32)
-    status=_library.tetris_lock_geometry(board,len(board),shape,*map(int,env.current_pos),
+    fn=_library.tetris_lock_rows if packed else _library.tetris_lock_geometry
+    status=fn(board,len(board),shape,*map(int,env.current_pos),
                   int(env.current_piece==1),int(env.last_move=='rotate'),corners,out,stats)
     if status!=0:return None
     lines,spin,perfect=map(int,stats)
-    return out.tolist(),lines,('No','T Mini','T Full')[spin],bool(perfect)
+    return (PackedBoard.from_rows(out) if packed else out.tolist()),lines,('No','T Mini','T Full')[spin],bool(perfect)
 
 
 def search_garbage(env,state):
@@ -398,22 +471,71 @@ def search_garbage(env,state):
         env.sent+=env.last_sent
         if not env.is_valid_position(env._get_rotated_piece(env.current_rotation),env.current_pos):env.game_over=True
         return state
-    board=np.asarray(env.board)
-    if board.ndim!=2 or board.shape[1]!=10 or not 4<=len(board)<=60 or np.any((board!=0)&(board!=1)):
-        return None
-    board=np.array(board,dtype=np.uint8,order='C',copy=True)
+    packed=isinstance(env.board,PackedBoard)
+    if packed:board=env.board.rows.copy()
+    else:
+        board=np.asarray(env.board)
+        if board.ndim!=2 or board.shape[1]!=10 or not 4<=len(board)<=60 or np.any((board!=0)&(board!=1)):
+            return None
+        board=np.array(board,dtype=np.uint8,order='C',copy=True)
     pending=np.asarray([p.lines for p in env.pending],dtype=np.int32)
     due=np.asarray([p.due for p in env.pending],dtype=np.float64)
     rng=ctypes.c_uint64(state);stats=np.empty(4,dtype=np.int32)
-    status=_library.tetris_search_garbage(board,len(board),pending,due,len(pending),
+    fn=_library.tetris_garbage_rows if packed else _library.tetris_search_garbage
+    status=fn(board,len(board),pending,due,len(pending),
             int(env.last_attack),env.last_lines,int(env.rules.block_on_clear),env.rules.receive_cap,
             env.clock,env.rules.messiness,ctypes.byref(rng),stats)
     if status!=0:return None
     sent,cancelled,received,overflow=map(int,stats)
     env.pending=[type(p)(int(n),p.due) for p,n in zip(env.pending,pending) if n]
-    env.board=board.tolist()
+    env.board=PackedBoard.from_rows(board) if packed else board.tolist()
     env.last_sent=sent;env.last_cancelled=cancelled;env.last_received=received
     env.sent+=sent;env.cancelled+=cancelled;env.received+=received
     env.game_over=env.game_over or bool(overflow) or not env.is_valid_position(
         env._get_rotated_piece(env.current_rotation),env.current_pos)
     return rng.value
+
+def packed_potential(board,hidden):
+    """Same recovery potential as learning.py without unpacking the board."""
+    stats=np.empty(3,dtype=np.int32)
+    if _library.tetris_rows_health(board.rows,len(board),hidden,stats)!=0:
+        raise RuntimeError('Invalid packed board health input')
+    holes,buried,height=map(int,stats)
+    return -min(4.,.04*holes+.005*buried+.015*max(0,height-12)**2)
+
+class NativeArena:
+    """Own native contiguous node/edge statistics for one MCTS decision."""
+    __slots__=('_handle','_lib')
+    def __init__(self,capacity=512):
+        self._lib=_library
+        self._handle=self._lib.tetris_arena_create(capacity)
+        if not self._handle:raise MemoryError('Cannot allocate native MCTS arena')
+    def close(self):
+        if self._handle:
+            self._lib.tetris_arena_destroy(self._handle);self._handle=None
+    def __del__(self):
+        if getattr(self,'_handle',None):self.close()
+    def node(self):
+        n=self._lib.tetris_arena_node(self._handle)
+        if n<0:raise MemoryError('Cannot allocate MCTS node')
+        return n
+    def edge(self,node,action,reward):
+        e=self._lib.tetris_arena_edge(self._handle,node,action,reward)
+        if e<0:raise RuntimeError('Cannot allocate MCTS edge')
+        return e
+    def select(self,node,order,q,prior,potential,exploration,k,alpha):
+        result=self._lib.tetris_arena_select(self._handle,node,order,q,prior,len(order),
+                                             potential,exploration,k,alpha)
+        if result<0:raise RuntimeError('Native PUCT failed')
+        return result
+    def backup(self,path,value,gamma):
+        ids=np.asarray(path,dtype=np.int32)
+        result=ctypes.c_double()
+        if self._lib.tetris_arena_backup(self._handle,ids,len(ids),value,gamma,ctypes.byref(result))!=0:
+            raise RuntimeError('Native backup failed')
+        return result.value
+    def edge_stats(self,edge):
+        n=ctypes.c_int();total=ctypes.c_double()
+        if self._lib.tetris_arena_edge_stats(self._handle,edge,ctypes.byref(n),ctypes.byref(total))!=0:
+            raise RuntimeError('Invalid native edge')
+        return n.value,total.value

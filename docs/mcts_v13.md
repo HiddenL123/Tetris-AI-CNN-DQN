@@ -115,3 +115,7 @@ establish strength; use fresh matched panel evaluation after profiling.
 The existing watch_model_match and solo GUI commands use the fast profile
 by default. Viewer prints graph/Q/expansion hit counts. No changes to GUI
 calibration, execution guards or arming.
+
+## Native-state continuation
+
+See [native state](native_state.md) for ABI 6 and the packed occupancy / native statistics arena. The V1.3 benchmark explicitly disables these new features to preserve its historical comparison arms. The original live simulator and Python rules/queue orchestration remain in use.

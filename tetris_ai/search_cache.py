@@ -6,6 +6,7 @@ No live private bag or RNG is consulted by these functions.
 """
 from collections import OrderedDict
 import numpy as np
+from .packed_board import PackedBoard
 
 
 class BoundedCache:
@@ -30,6 +31,8 @@ class BoundedCache:
 
 def compact_board(board):
     """Exact packed occupancy for standard binary boards, including hidden rows."""
+    if isinstance(board,PackedBoard):
+        return ('rows',len(board),board.data)
     a=np.asarray(board,dtype=np.uint8)
     return a.shape,np.packbits(a,axis=None,bitorder='little').tobytes()
 

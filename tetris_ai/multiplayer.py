@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import copy
 from . import native_search
+from .packed_board import PackedBoard
 import random
 import numpy as np
 from .env import AdvEnv
@@ -53,7 +54,7 @@ class VersusBoard(AdvEnv):
         if type(self) is not VersusBoard:
             return copy.deepcopy(self)
         child=copy.copy(self)
-        child.board=[row[:] for row in self.board]
+        child.board=self.board if isinstance(self.board,PackedBoard) else [row[:] for row in self.board]
         child.queue=list(self.queue);child.bag=list(self.bag)
         child.current_pos=list(self.current_pos);child.garbage_queue=list(self.garbage_queue)
         child.pending=[Packet(p.lines,p.due) for p in self.pending]
@@ -62,6 +63,10 @@ class VersusBoard(AdvEnv):
         # refill could occur; sampled search bags always contain enough pieces.
         if len(self.bag)<2:child.piece_rng=copy.copy(self.piece_rng)
         return child
+
+    def is_valid_position(self,piece,pos):
+        if isinstance(self.board,PackedBoard):return self.board.valid(piece,pos)
+        return super().is_valid_position(piece,pos)
 
     def _clear_lines(self, board, last_move="Default", action=None):
         pos, rot, piece = (self.current_pos,self.current_rotation,self.current_piece) if action is None else (action[:2],action[2],action[3])
@@ -91,6 +96,8 @@ class VersusBoard(AdvEnv):
                 self.generated+=attack
                 super()._new_round(False,scoring)
                 return score,attack
+        if piece_fall and isinstance(self.board,PackedBoard):
+            raise RuntimeError('Packed search lock must use valid native geometry')
         if piece_fall:
             placed = self._add_piece_to_board(self._get_rotated_piece(self.current_rotation),self.current_pos)
             spin = self.check_t_spin(placed,self.current_pos,self.current_rotation,self.current_piece,self.last_move)
@@ -118,7 +125,10 @@ class VersusBoard(AdvEnv):
                    self.opponent_rate/2,self.clock/300,self.placement_rate/2]
         extra = context+self.rules.vector()
         if self.observation_version >= 4:
-            extra.append(self.recovery_weight*recoverability_potential(self.board[self.hidden_rows:]))
+            potential=(native_search.packed_potential(self.board,self.hidden_rows)
+                       if isinstance(self.board,PackedBoard)
+                       else recoverability_potential(self.board[self.hidden_rows:]))
+            extra.append(self.recovery_weight*potential)
         return np.asarray(extra, dtype=np.float32)
 
     def get_next_states(self, include_hold=True, *, allow_soft_drop=True, search_only=False):
@@ -171,6 +181,12 @@ class VersusBoard(AdvEnv):
                 contexts[i,-1]=extra[-1]
             else:contexts[i]=extra
         combined=np.concatenate((scalars,contexts),axis=1)
+        if isinstance(self.board,PackedBoard):
+            # Immutable views into contiguous candidate batches. Hypothetical
+            # inference and expansion caches never mutate these arrays.
+            cleared.flags.writeable=False;combined.flags.writeable=False;actions.flags.writeable=False
+            return {(pos,rot,last):((cleared[i,self.hidden_rows:],combined[i],actions[i]),seq)
+                    for i,(pos,rot,last,seq) in enumerate(placements)}
         return {(pos,rot,last):((cleared[i,self.hidden_rows:].copy(),combined[i].copy(),actions[i].copy()),seq)
                 for i,(pos,rot,last,seq) in enumerate(placements)}
 

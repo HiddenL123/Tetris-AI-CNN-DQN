@@ -16,7 +16,8 @@ import numpy as np
 from .bag_search import blind_states, sampled_board
 from . import native_search
 from .multiplayer import VersusBoard
-from .search_cache import BoundedCache, candidate_key, expansion_key, graph_key, model_stamp
+from .packed_board import PackedBoard
+from .search_cache import BoundedCache, candidate_key, compact_board, expansion_key, graph_key, model_stamp
 
 GAMMA=.99
 
@@ -31,15 +32,16 @@ def priors(q,temperature):
     return p/p.sum()
 
 
-@dataclass
+@dataclass(slots=True)
 class Edge:
     node: object
     reward: float
     visits: int=0
     total: float=0.
+    arena_id: int=-1
 
 
-@dataclass
+@dataclass(slots=True)
 class Node:
     board: object
     rng_state: object
@@ -51,6 +53,8 @@ class Node:
     visits: int=0
     children: dict=field(default_factory=dict)
     remaining: object=None
+    arena_id: int=-1
+    native_order: object=None
 
 
 class Deadline(Exception):
@@ -58,7 +62,7 @@ class Deadline(Exception):
 
 
 class Search:
-    def __init__(self,model,device,temperature,exploration,k,alpha,deadline,batch_size=0,cache=None,guard=None,allow_soft_drop=True):
+    def __init__(self,model,device,temperature,exploration,k,alpha,deadline,batch_size=0,cache=None,guard=None,allow_soft_drop=True,measure_coverage=False):
         self.model=model;self.device=device;self.temperature=temperature
         self.exploration=exploration;self.k=k;self.alpha=alpha;self.deadline=deadline
         self.expanded=0;self.predictions=0
@@ -70,6 +74,8 @@ class Search:
         self.sample_cache=cache.samples if cache is not None and native_search.v13_enabled('qcache') else None
         self.expansion_cache=cache.expansions if cache is not None and native_search.v13_enabled('persistent') else None
         self.graph={} if native_search.v13_enabled('graph') else None
+        self.arena=native_search.NativeArena() if native_search.arena_enabled() else None
+        self.coverage=(set(),set(),set()) if measure_coverage else None
         self.timings=dict(candidate_ms=0.,inference_ms=0.,simulation_ms=0.,cache_hits=0,evaluated_candidates=0,
                           cache_ms=0.,pathless_candidates=0,root_duplicates=0,
                           sample_hits=0,sample_misses=0,frontier_duplicates=0,
@@ -133,10 +139,17 @@ class Search:
         return type(board) is VersusBoard and not hasattr(board,'garbage_origin') and 'KICKS' not in board.__dict__
 
     def intern(self,board,rng,remaining):
-        if self.graph is None or not self.standard(board):
-            return Node(board,rng,remaining=remaining)
+        standard=self.standard(board)
         started=time.perf_counter()
-        key=graph_key(board,rng,remaining,self.allow_soft_drop)
+        key=graph_key(board,rng,remaining,self.allow_soft_drop) if standard and (self.graph is not None or self.coverage is not None) else None
+        if self.coverage is not None and standard:
+            public=expansion_key(board,self.allow_soft_drop)
+            self.coverage[0].add(compact_board(board.board))
+            self.coverage[1].add(public)
+            if key is not None:self.coverage[2].add(key)
+        if self.graph is None or not standard:
+            if self.coverage is not None:self.timings['cache_ms']+=(time.perf_counter()-started)*1000.
+            return Node(board,rng,remaining=remaining)
         existing=self.graph.get(key) if key is not None else None
         if existing is not None:
             self.timings['graph_hits']+=1
@@ -147,6 +160,16 @@ class Search:
             self.graph[key]=node;self.timings['graph_nodes']+=1
         self.timings['cache_ms']+=(time.perf_counter()-started)*1000.
         return node
+
+    def node_id(self,node):
+        if node.arena_id<0:node.arena_id=self.arena.node()
+        return node.arena_id
+
+    def attach(self,node,i,edge):
+        if self.arena is not None:
+            edge.arena_id=self.arena.edge(self.node_id(node),i,edge.reward)
+        node.children[i]=edge;self.expanded+=1
+        return edge
 
     def prepare(self,node):
         self.prepare_many([node])
@@ -230,6 +253,10 @@ class Search:
         node.q=q
         node.prior=priors(q,self.temperature)
         node.order=np.argsort(-q,kind='stable').tolist()
+        if self.arena is not None:
+            node.native_order=np.asarray(node.order,dtype=np.int32)
+            node.q=np.ascontiguousarray(q,dtype=np.float64)
+            node.prior=np.ascontiguousarray(node.prior,dtype=np.float64)
         node.potential=float(node.entries[0][1][0][1][-1]) if self.model.observation_version>=4 else 0.
 
     def child(self,node,i,entry=None):
@@ -260,12 +287,12 @@ class Search:
             # A hidden-row discrepancy can invalidate a live action in the
             # public simulation. Treat it as a failed sampled continuation.
             self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
-            edge=Edge(None,-10.);node.children[i]=edge;self.expanded+=1
-            return edge
+            return self.attach(node,i,Edge(None,-10.))
         board.clock+=1/board.placement_rate
         if self.fast:
             state=native_search.search_garbage(board,node.rng_state)
             if state is None:
+                if isinstance(board.board,PackedBoard):raise RuntimeError('Packed garbage kernel rejected sampled state')
                 rng=random.Random(node.rng_state);board.resolve_garbage(rng)
                 state=rng.getrandbits(64)
         else:
@@ -276,10 +303,12 @@ class Search:
         self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
         remaining=None if node.remaining is None else node.remaining-1
         edge=Edge(self.intern(board,state,remaining),float(reward))
-        node.children[i]=edge;self.expanded+=1
-        return edge
+        return self.attach(node,i,edge)
 
     def select(self,node):
+        if self.arena is not None:
+            return self.arena.select(self.node_id(node),node.native_order,node.q,node.prior,
+                                     node.potential,self.exploration,self.k,self.alpha)
         allowed=node.order[:widening(node.visits,len(node.order),self.k,self.alpha)]
         # First rollout is greedy. Afterwards use PUCT; unexplored children
         # receive their neural estimate as first-play value.
@@ -312,9 +341,12 @@ class Search:
             yield node
             value=float(node.q.max())+node.potential if node.entries else -10.
         # No Q summation: only actual discounted rewards plus one leaf value.
-        for parent,edge in reversed(path):
-            value=edge.reward+GAMMA*value
-            edge.visits+=1;edge.total+=value;parent.visits+=1
+        if self.arena is not None and path:
+            value=self.arena.backup([edge.arena_id for _,edge in path],value,GAMMA)
+        else:
+            for parent,edge in reversed(path):
+                value=edge.reward+GAMMA*value
+                edge.visits+=1;edge.total+=value;parent.visits+=1
         return dict(value=float(value),placements=placed,generated=int(generated),tsd=bool(named),
                     survived=bool(node is not None and not node.board.game_over and placed==depth and node.entries))
 
@@ -387,7 +419,7 @@ def distinct_roots(board,entries,q,count):
 
 def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenarios=2,
            seed=0,*,simulations=4,exploration=.8,temperature=.15,widen_k=2.,widen_alpha=.5,
-           time_limit_ms=None,root_backup='max',batch_size=0,cache=None,guard=None,allow_soft_drop=True):
+           time_limit_ms=None,root_backup='max',batch_size=0,cache=None,guard=None,allow_soft_drop=True,measure_coverage=False):
     """PUCT inside each root/scenario tree; complete equal-budget rounds.
 
     Max of sampled returns per scenario matches beam's optimistic objective;
@@ -407,7 +439,7 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     if cache is None and native_search.fast_engine():cache=EvaluationCache(128)
     if cache is not None and any(native_search.v13_enabled(f) for f in native_search.V13_FEATURES):
         cache.bind(model,device)
-    search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None,batch_size,cache,guard,allow_soft_drop)
+    search=Search(model,device,temperature,exploration,widen_k,widen_alpha,None,batch_size,cache,guard,allow_soft_drop,measure_coverage)
     q=search.predict(entries);baseline=int(q.argmax())
     roots,search.timings['root_duplicates']=distinct_roots(board,entries,q,root_width)
     deadline=None if time_limit_ms is None else started+time_limit_ms/1000.
@@ -416,7 +448,7 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
     try:
         for s in range(scenarios):
             search.check()
-            sim=sampled_board(board,tracker,2*(depth+2)+7,seed+s)
+            sim=sampled_board(board,tracker,2*(depth+2)+7,seed+s,packed=native_search.packed_enabled())
             state=((seed+s+90000)&((1<<64)-1) if search.fast else random.Random(seed+s+90000).getstate())
             for i in roots:
                 trees[i,s]=Node(sim,state,remaining=depth)
@@ -427,6 +459,8 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
             for key,r in round_results.items():results[key].append(r)
             complete+=1
     except Deadline:pass
+    finally:
+        if search.arena is not None:search.arena.close()
     scores=[];details=[]
     if complete:
         for i in roots:
@@ -438,7 +472,9 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
         selected=int(roots[int(np.argmax(scores))])
     else:selected=baseline
     geometry_after=native_search.geometry_cache_info()
+    coverage=tuple(map(len,search.coverage)) if search.coverage is not None else (0,0,0)
     return selected,dict(method='mcts',baseline=baseline,roots=[int(i) for i in roots],
+        unique_boards=coverage[0],unique_public_states=coverage[1],unique_sampled_states=coverage[2],
         geometry_cache_hits=geometry_after.hits-geometry_before.hits,
         geometry_cache_misses=geometry_after.misses-geometry_before.misses,
         scores=scores,root_details=details,expanded=search.expanded,predictions=search.predictions,

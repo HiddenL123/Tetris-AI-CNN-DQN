@@ -31,15 +31,26 @@ V13_ARMS={
     'v13':native.V13_FEATURES,
     'v13-no-graph':('qcache','persistent'),
 }
+NATIVE_ARMS={
+    'v13':(False,False),
+    'packed':(True,False),
+    'arena':(False,True),
+    'native':(True,True),
+}
 TIMES=('candidate_ms','inference_ms','simulation_ms','cache_ms')
 COUNTS=('evaluated_candidates','expanded','predictions','cache_hits','root_duplicates',
         'pathless_candidates','geometry_cache_hits','geometry_cache_misses','completed_rollouts',
         'sample_hits','sample_misses','frontier_duplicates','graph_hits','graph_nodes',
-        'expansion_hits','expansion_misses')
+        'expansion_hits','expansion_misses','unique_boards','unique_public_states','unique_sampled_states')
 
 
-def select_arm(name):
-    if name in V13_ARMS:
+def select_arm(name,version=12):
+    native.configure_packed(False);native.configure_arena(False)
+    if version==14:
+        packed,arena=NATIVE_ARMS[name]
+        native.configure_packed(packed);native.configure_arena(arena)
+        native.configure_v12(native.V12_FEATURES,'fp32');native.configure_v13(native.V13_FEATURES)
+    elif name in V13_ARMS:
         native.configure_v12(native.V12_FEATURES,'fp32')
         native.configure_v13(V13_ARMS[name])
     else:
@@ -75,9 +86,9 @@ def report(rows,arms,baseline_name='v11'):
 
 
 def main(version=12):
-    baseline_name='v12' if version==13 else 'v11'
-    choices=['v12',*V13_ARMS] if version==13 else list(ARMS)
-    defaults=['v12','v13','v13-no-graph'] if version==13 else ['v11','v12','fp16']
+    baseline_name='v13' if version==14 else 'v12' if version==13 else 'v11'
+    choices=list(NATIVE_ARMS) if version==14 else ['v12',*V13_ARMS] if version==13 else list(ARMS)
+    defaults=['v13','packed','native'] if version==14 else ['v12','v13','v13-no-graph'] if version==13 else ['v11','v12','fp16']
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--model',default='best_models/opens_recovery_20000/model.pth')
     p.add_argument('--output',type=Path,default=Path(f'logs/mcts-v{version}-benchmark.json'))
@@ -93,6 +104,7 @@ def main(version=12):
     p.add_argument('--simulations',type=int,default=4)
     p.add_argument('--batch-size',type=int,default=256)
     p.add_argument('--threads',type=int,default=1)
+    p.add_argument('--coverage',action='store_true',help='Measure distinct sampled states, public states and boards (adds profiling overhead)')
     a=p.parse_args()
     if a.output.exists() or min(a.positions,a.depth,a.root_width,a.scenarios,a.simulations,a.threads)<1 or a.depth>14 or a.batch_size<0:
         p.error('Invalid counts or output already exists')
@@ -104,7 +116,7 @@ def main(version=12):
     if getattr(model,'algorithm',None)=='ppo':p.error('Expected a DQN checkpoint')
     a.output.parent.mkdir(parents=True,exist_ok=True)
     opts=dict(depth=a.depth,root_width=a.root_width,scenarios=a.scenarios,
-              simulations=a.simulations,batch_size=a.batch_size)
+              simulations=a.simulations,batch_size=a.batch_size,measure_coverage=a.coverage)
     def new_match(seed):
         env=BattleMatch(a.profile,'balanced',seed=seed,max_pieces=max(a.positions,500),
                         observation_version=model.observation_version,recovery_weight=model.recovery_weight)
@@ -112,7 +124,7 @@ def main(version=12):
     env,tracker=new_match(a.seed)
     session_caches={}
     def arm_cache(arm):
-        if a.session and 'persistent' in V13_ARMS.get(arm,()):
+        if a.session and (version==14 or 'persistent' in V13_ARMS.get(arm,())):
             if arm not in session_caches:session_caches[arm]=EvaluationCache(128)
             return session_caches[arm]
         return None
@@ -124,7 +136,7 @@ def main(version=12):
     try:
         with torch.inference_mode():
             for arm in a.arms:
-                select_arm(arm)
+                select_arm(arm,version)
                 entries=list(env.get_next_states().items())
                 choose(env.player,entries,model,tracker,a.device,seed=a.seed,**opts)
             for i in range(a.positions):
@@ -134,7 +146,7 @@ def main(version=12):
                 # Rotate order to mitigate GPU warm-up and thermal bias.
                 order=a.arms[i%len(a.arms):]+a.arms[:i%len(a.arms)]
                 for arm in order:
-                    select_arm(arm)
+                    select_arm(arm,version)
                     if a.device=='cuda':torch.cuda.synchronize()
                     start=time.perf_counter()
                     entries=list(env.get_next_states().items())
@@ -156,7 +168,7 @@ def main(version=12):
                 result['summary']=report(rows,a.arms,baseline_name)
                 atomic_json(a.output,result)
                 print(f"Position {i+1}/{a.positions}: "+' | '.join(f"{arm} {arms[arm]['total_ms']:.1f} ms" for arm in a.arms),flush=True)
-                select_arm(baseline_name)
+                select_arm(baseline_name,version)
                 draws=1+int(reference[2] and env.player.held_piece==-1)
                 _,done=env.step(reference,sequence,mode='realistic')
                 if not done:tracker.advance(env.player.queue,draws)
@@ -165,6 +177,7 @@ def main(version=12):
     finally:
         native.configure_v12(native.V12_FEATURES,'fp32')
         native.configure_v13(native.V13_FEATURES)
+        native.configure_packed(True);native.configure_arena(True)
         native.clear_move_cache();native.clear_geometry_cache()
         atomic_json(a.output,result)
 
