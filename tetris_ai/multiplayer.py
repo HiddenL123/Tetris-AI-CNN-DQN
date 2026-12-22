@@ -1,5 +1,7 @@
 """Two-board versus simulator with explicit, placement-clock garbage timing."""
 from dataclasses import dataclass
+import copy
+from . import native_search
 import random
 import numpy as np
 from .env import AdvEnv
@@ -46,6 +48,21 @@ class VersusBoard(AdvEnv):
         self.placement_rate = 1.
         return super().reset()
 
+    def clone_for_search(self):
+        """Lightweight branch copy of the mutable gameplay fields."""
+        if type(self) is not VersusBoard:
+            return copy.deepcopy(self)
+        child=copy.copy(self)
+        child.board=[row[:] for row in self.board]
+        child.queue=list(self.queue);child.bag=list(self.bag)
+        child.current_pos=list(self.current_pos);child.garbage_queue=list(self.garbage_queue)
+        child.pending=[Packet(p.lines,p.due) for p in self.pending]
+        if hasattr(self,'garbage_origin'):child.garbage_origin=list(self.garbage_origin)
+        # One transition consumes at most two pieces. Clone the RNG if a
+        # refill could occur; sampled search bags always contain enough pieces.
+        if len(self.bag)<2:child.piece_rng=copy.copy(self.piece_rng)
+        return child
+
     def _clear_lines(self, board, last_move="Default", action=None):
         pos, rot, piece = (self.current_pos,self.current_rotation,self.current_piece) if action is None else (action[:2],action[2],action[3])
         spin = self.check_t_spin(board,pos,rot,piece,last_move)
@@ -55,6 +72,25 @@ class VersusBoard(AdvEnv):
         return lines, damage, cleared
 
     def _new_round(self, piece_fall=False, scoring=True):
+        if piece_fall and type(self) is VersusBoard and not hasattr(self,'garbage_origin'):
+            locked=native_search.lock_geometry(self)
+            if locked is not None:
+                cleared,lines,spin,perfect=locked
+                b2b=self.back_to_back
+                attack=self.rules.attack(lines,spin,self.combo+1,b2b,perfect=lines>0 and perfect)
+                self.board=cleared
+                self.hold_used=False
+                self.lines_cleared+=lines
+                score=1+lines**2*self.BOARD_WIDTH
+                if scoring:
+                    self.score+=score;self.round_score+=score
+                    self.damage_score+=attack;self.round_damage_score+=attack
+                self.last_lines,self.last_attack,self.last_spin=lines,attack,spin
+                self.combo=self.combo+1 if lines else -1
+                self.back_to_back=(b2b+1 if lines==4 or spin!="No" else 0) if lines else b2b
+                self.generated+=attack
+                super()._new_round(False,scoring)
+                return score,attack
         if piece_fall:
             placed = self._add_piece_to_board(self._get_rotated_piece(self.current_rotation),self.current_pos)
             spin = self.check_t_spin(placed,self.current_pos,self.current_rotation,self.current_piece,self.last_move)
@@ -94,6 +130,48 @@ class VersusBoard(AdvEnv):
             return super().get_next_states(include_hold=include_hold, **options)
         finally:
             del self._candidate_context
+
+    def _batch_native_states(self,placements,geometry,future_props,garbage):
+        """Assemble candidate observations in contiguous arrays.
+
+        Geometry is native; Python still owns exact attack rules and the
+        projected v5 context. Identical context calculations are shared.
+        """
+        if type(self) is not VersusBoard:return None
+        placed,cleared,stats=geometry
+        n=len(placements)
+        if not n:return {}
+        piece,hold,queue,impending,total=future_props
+        scalars=np.empty((n,14),dtype=np.float32)
+        scalars[:,:7]=[piece,hold,*queue]
+        scalars[:,8:12]=stats
+        scalars[:,12:14]=[impending,total]
+        actions=np.empty((n,5),dtype=np.float32)
+        extra=getattr(self,'_candidate_context',None)
+        if extra is None:extra=self._observation_context()
+        contexts=np.empty((n,len(extra)+(12 if self.observation_version==5 else 0)),dtype=np.float32)
+        attacks={};projections={}
+        for i,(pos,rot,last,seq) in enumerate(placements):
+            action=(*pos,rot,self.current_piece,garbage)
+            actions[i]=action
+            lines=int(stats[i,0])
+            spin=self.check_t_spin(placed[i],pos,rot,self.current_piece,last) if lines else 'No'
+            perfect=bool(lines and not cleared[i].any())
+            key=(lines,spin,perfect)
+            if key not in attacks:
+                attacks[key]=self.rules.attack(lines,spin,self.combo+1,self.back_to_back,perfect=perfect)
+            scalars[i,7]=attacks[key]
+            if self.observation_version==5:
+                project_key=(lines,spin,int(scalars[i,7]))
+                if project_key not in projections:
+                    projections[project_key]=self._projected_features(placed[i],action,last,scalars[i])
+                contexts[i,:len(extra)-1]=extra[:-1]
+                contexts[i,len(extra)-1:-1]=projections[project_key]
+                contexts[i,-1]=extra[-1]
+            else:contexts[i]=extra
+        combined=np.concatenate((scalars,contexts),axis=1)
+        return {(pos,rot,last):((cleared[i,self.hidden_rows:].copy(),combined[i].copy(),actions[i].copy()),seq)
+                for i,(pos,rot,last,seq) in enumerate(placements)}
 
     def _get_board_props(self, board, action, last_move="Default", future_props=None):
         visible, scalars, features = super()._get_board_props(board,action,last_move,future_props)
@@ -267,7 +345,7 @@ class BattleMatch:
         self._context()
         return {} if self.outcome else self.player.get_next_states()
 
-    def step(self, action, sequence, mode="fast", render=False, opponent_model=None):
+    def step(self, action, sequence, mode="fast", render=False, opponent_model=None, *, opponent_chooser=None):
         if self.outcome:
             raise RuntimeError("Reset a finished match before stepping")
         if opponent_model is not None and self.enemy.observation_version != opponent_model.observation_version:
@@ -284,14 +362,21 @@ class BattleMatch:
             self.credit-=1
             self._context()
             candidates=self.enemy.get_next_states()
-            if opponent_model is None:
+            if not candidates:
+                self.enemy.game_over=True
+                break
+            if opponent_chooser is not None:
+                enemy_action=opponent_chooser(self.enemy,candidates)
+                if enemy_action not in candidates:raise ValueError('Opponent chooser returned an illegal action')
+                _,seq=candidates[enemy_action]
+            elif opponent_model is None:
                 enemy_action,(_,seq)=heuristic_choice(candidates,self.style)
             else:
                 entries=list(candidates.items())
                 device=next(opponent_model.parameters()).device
                 values=opponent_model.batch_predict([v[0] for _,v in entries],device)
                 enemy_action,(_,seq)=entries[int(np.argmax(values))]
-            self.enemy.play_moves(enemy_action,move_seq=seq)
+            self.enemy.play_moves(enemy_action,move_seq=seq,mode='realistic' if opponent_chooser is not None else 'fast')
             self.player.enqueue(self.enemy.resolve_garbage(self.rng))
             if hasattr(self,'exposure_counts'):
                 self.exposure_counts['opponent_placements'] += 1

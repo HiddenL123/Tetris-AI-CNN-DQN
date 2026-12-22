@@ -7,11 +7,17 @@ import numpy as np
 
 from reference_search import reference_search
 from tetris_ai.env import intEnv
+from tetris_ai import native_search
 from tetris_ai.multiplayer import BattleMatch, VersusBoard, heuristic_choice
 from tetris_ai.tetris import TETROMINOS
 
 
 class SearchOptimizationTests(unittest.TestCase):
+    def setUp(self):
+        for key in ('_engine','_movegen','_exact_kernels'):
+            self.addCleanup(setattr,native_search,key,getattr(native_search,key))
+        native_search.set_engine('reference')
+
     def test_collision_tables_match_engine(self):
         board = VersusBoard(seed=17)
         rng = random.Random(19)

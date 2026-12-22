@@ -221,7 +221,8 @@ def choose(env,model,device='cpu',allow_hold=True,audit=None,audit_stage='initia
         values=model.batch_predict(blind_states([v[0] for _,v in entries]),device) if audit is not None else None
     if guard is not None:guard()
     action,(_,sequence)=entries[selected]
-    predicted=copy.deepcopy(env)
+    from tetris_ai import native_search
+    predicted=env.clone_for_search() if native_search.fast_engine() else copy.deepcopy(env)
     timed_call('prediction_replay',predicted.play_moves,action,mode='realistic',move_seq=sequence)
     if audit is not None:
         from .decision_audit import decision_payload,safe_emit

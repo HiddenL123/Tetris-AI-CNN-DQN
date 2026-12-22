@@ -152,11 +152,14 @@ def train(args):
             fraction = float(branch_config['replay_retention_fraction'])
             if not math.isfinite(fraction) or not 0 < fraction < 1:
                 raise ValueError('Branch replay_retention_fraction must be between zero and one')
+    if getattr(args,'search_engine',None) is not None:
+        native_search.set_engine(args.search_engine)
     if args.search_backend is not None:
         native_search.set_backend(args.search_backend)
     args.search_backend = native_search.backend()
     args.search_library = str(native_search.library_path()) if args.search_backend == 'native' else None
-    print(f"Search backend: {args.search_backend}", flush=True)
+    args.engine_config=native_search.engine_config()
+    print(f"Search engine: {args.engine_config}", flush=True)
     for name in ("steps", "threads", "memory", "warmup", "batch_size", "train_every", "log_every"):
         if getattr(args, name) <= 0:
             raise ValueError(f"{name} must be positive")
@@ -176,6 +179,15 @@ def train(args):
     if args.resume:
         # Full checkpoints contain Python objects; only resume trusted local files.
         checkpoint = torch.load(args.resume, map_location="cpu", weights_only=False)
+        saved_engine=checkpoint['config'].get('engine_config')
+        if saved_engine is None:
+            if getattr(args,'search_engine',None)=='fast':
+                raise ValueError('Old checkpoint: use reference engine or start a new weights-only run')
+            native_search.set_engine('reference')
+            args.engine_config=native_search.engine_config()
+            print('Legacy full-state resume: reference engine',flush=True)
+        elif saved_engine!=args.engine_config:
+            raise ValueError('Resume engine configuration changed; use the original engine or a weights-only restart')
         if checkpoint['config'].get('mcts_policy')!=mcts:raise ValueError('Resume must preserve MCTS policy settings')
         if mcts and (args.steps<checkpoint['step'] or args.memory!=checkpoint['config']['memory'] or args.search_backend!=checkpoint['config']['search_backend'] or args.seed!=checkpoint['config']['seed']):raise ValueError('MCTS resume requires original seed, memory and backend and a nondecreasing total step budget')
         if checkpoint['config'].get('elite_spec') != spec:
@@ -571,6 +583,8 @@ def parser():
     p.add_argument('--branch-config', '--branch-opponents', dest='branch_opponents',
                    help='Explicit resume experiment JSON: fixed opponents and optional learning_rate/eval_every/save_best_checkpoint/replay_retention_fraction; requires a new output directory')
     p.add_argument('--save-best-checkpoint', action='store_true', help='Keep a resumable checkpoint_best.pt when validation improves')
+    p.add_argument("--search-engine", choices=["fast", "reference"], default=None,
+                   help="Shared engine profile; legacy full-state resume uses reference")
     p.add_argument("--search-backend", choices=["auto", "python", "native"], default=None,
                    help="Placement search; defaults to TETRIS_SEARCH_BACKEND or auto")
     p.add_argument("--observation-version",type=int,choices=[4,5],default=None,

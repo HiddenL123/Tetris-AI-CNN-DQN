@@ -71,15 +71,29 @@ class intEnv(DQNEnv):
         """
         if future_props is None:
             future_props = self._get_future_props()
-        placements = native_search.enumerate_placements(self) if allow_soft_drop else None
+        placements = (native_search.enumerate_placements(self) if allow_soft_drop
+                      else native_search.enumerate_restricted(self))
         if placements is not None:
             states = {}
             piece_id = self.current_piece
             garbage = self.garbage_queue[0] if self.garbage_queue else 0
-            for pos, rotation, last, sequence in placements:
-                board, _ = self._simulate_placement(TETROMINOS[piece_id][rotation], pos)
-                state = self._get_board_props(board, (*pos, rotation, piece_id, garbage),
-                                              last_move=last, future_props=future_props)
+            geometry = native_search.candidate_geometry(self, placements)
+            if geometry is not None and native_search.fast_engine() and hasattr(self,'_batch_native_states'):
+                batched=self._batch_native_states(placements,geometry,future_props,garbage)
+                if batched is not None:return batched
+            for i,(pos, rotation, last, sequence) in enumerate(placements):
+                if geometry is None:
+                    board, _ = self._simulate_placement(TETROMINOS[piece_id][rotation], pos)
+                    state = self._get_board_props(board, (*pos, rotation, piece_id, garbage),
+                                                  last_move=last, future_props=future_props)
+                else:
+                    board=geometry[0][i]
+                    self._native_candidate=(board,geometry[1][i],geometry[2][i])
+                    try:
+                        state=self._get_board_props(board,(*pos,rotation,piece_id,garbage),
+                                                    last_move=last,future_props=future_props)
+                    finally:
+                        del self._native_candidate
                 states[(pos, rotation, last)] = (state, sequence)
             return states
         states = {}
@@ -188,6 +202,12 @@ class intEnv(DQNEnv):
             self.current_rotation = action[1]
             self.last_move = self._get_last_move_type(seq)
             return self.hard_drop(self.current_pos, self.current_rotation, render=render)
+        if not render:
+            landing=native_search.replay_landing(self,seq)
+            if landing is not None:
+                pos,rot,last=landing
+                if last:self.last_move="move" if last==1 else "rotate"
+                return self.hard_drop(pos,rot,render=False)
         for key in seq:
             if key == " ":
                 return self.hard_drop(self.current_pos, self.current_rotation, render=render)
@@ -207,7 +227,8 @@ class AdvEnv(intEnv):
         options = {} if allow_soft_drop else {'allow_soft_drop': False}
         states = {(pos, rot, False, last): value for (pos, rot, last), value in super().get_next_states(**options).items()}
         if include_hold and not self.hold_used:
-            held = copy.deepcopy(self)
+            held = (self.clone_for_search() if native_search.fast_engine() and hasattr(self,'clone_for_search')
+                    else copy.deepcopy(self))
             rng = random.getstate()
             try:
                 held.hold_piece()
@@ -256,14 +277,21 @@ class AdvEnv(intEnv):
 
     def _get_board_props(self, board, action, last_move = "Default", future_props = None):
         """Encode the visible candidate board, scalar context and action for the CNN."""
+        native=getattr(self,'_native_candidate',None)
+        use_native=native is not None and native[0] is board
         lines, damage, board = self._clear_lines(board, last_move=last_move, action=action if action[0] != -1 else None)
         visible_board = board[self.hidden_rows:]
         board_2d = np.asarray(visible_board, dtype=np.uint8)
-        filled = board_2d == self.MAP_BLOCK
-        heights = np.where(filled.any(axis=0), len(visible_board)-filled.argmax(axis=0), 0)
-        holes = int((np.maximum.accumulate(filled, axis=0) & ~filled).sum())
-        total_bumpiness = int(np.abs(np.diff(heights)).sum())
-        sum_height = int(heights.sum())
+        if use_native:
+            _,holes,total_bumpiness,sum_height=map(int,native[2])
+            # Keep candidate buffers independent, as in the reference path.
+            board_2d=board_2d.copy()
+        else:
+            filled = board_2d == self.MAP_BLOCK
+            heights = np.where(filled.any(axis=0), len(visible_board)-filled.argmax(axis=0), 0)
+            holes = int((np.maximum.accumulate(filled, axis=0) & ~filled).sum())
+            total_bumpiness = int(np.abs(np.diff(heights)).sum())
+            sum_height = int(heights.sum())
         if not future_props:
             piece = self._get_current_piece()
             hold = self._get_hold_piece()
