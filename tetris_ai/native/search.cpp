@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cmath>
+#include <new>
 #include <vector>
 
 #ifdef _WIN32
@@ -603,3 +605,73 @@ EXPORT int tetris_garbage_rows(uint16_t* rows,int h,int32_t* pending,const doubl
     return search_garbage_impl(nullptr,rows,h,pending,due,count,attack,lines,block,cap,clock,messiness,rng,stats);
 }
 
+
+// Compact native search statistics arena. IDs, not pointers, refer to
+// entries so vector growth cannot invalidate a graph edge or node handle.
+struct ArenaNode { int visits=0; int first=-1; };
+struct ArenaEdge { int owner,action,next,visits; double reward,total; };
+struct SearchArena {
+    std::vector<ArenaNode> nodes;
+    std::vector<ArenaEdge> edges;
+};
+EXPORT void* tetris_arena_create(int capacity) noexcept {
+    if(capacity<1||capacity>1000000)return nullptr;
+    SearchArena* p=new(std::nothrow) SearchArena();
+    if(!p)return nullptr;
+    try{p->nodes.reserve(capacity);p->edges.reserve(capacity);}
+    catch(...){delete p;return nullptr;}
+    return p;
+}
+EXPORT void tetris_arena_destroy(void* handle) noexcept {delete static_cast<SearchArena*>(handle);}
+EXPORT int tetris_arena_node(void* handle) noexcept {
+    auto* p=static_cast<SearchArena*>(handle);
+    if(!p||p->nodes.size()>=1000000)return -1;
+    try{p->nodes.emplace_back();return static_cast<int>(p->nodes.size()-1);}
+    catch(...){return -1;}
+}
+EXPORT int tetris_arena_edge(void* handle,int owner,int action,double reward) noexcept {
+    auto* p=static_cast<SearchArena*>(handle);
+    if(!p||owner<0||static_cast<size_t>(owner)>=p->nodes.size()||action<0||
+       p->edges.size()>=1000000||!std::isfinite(reward))return -1;
+    auto& node=p->nodes[owner];
+    for(int e=node.first;e>=0;e=p->edges[e].next)if(p->edges[e].action==action)return -1;
+    try{
+        p->edges.push_back({owner,action,node.first,0,reward,0.});
+        node.first=static_cast<int>(p->edges.size()-1);return node.first;
+    }catch(...){return -1;}
+}
+EXPORT int tetris_arena_select(void* handle,int id,const int32_t* order,const double* q,
+    const double* prior,int count,double potential,double exploration,double k,double alpha) noexcept {
+    auto* p=static_cast<SearchArena*>(handle);
+    if(!p||id<0||static_cast<size_t>(id)>=p->nodes.size()||!order||!q||!prior||count<1)return -1;
+    const auto& node=p->nodes[id];
+    if(!node.visits)return order[0];
+    const int allowed=static_cast<int>(std::min<double>(count,std::max(1.,std::ceil(k*std::pow(node.visits+1.,alpha)))));
+    int best=-1;double best_score=0.;const double scale=std::sqrt(static_cast<double>(node.visits));
+    for(int j=0;j<allowed;++j){
+        const int a=order[j];if(a<0||a>=count)return -1;
+        int n=0;double value=q[a]+potential;
+        for(int e=node.first;e>=0;e=p->edges[e].next)if(p->edges[e].action==a){
+            n=p->edges[e].visits;if(n)value=p->edges[e].total/n;break;
+        }
+        const double score=value+exploration*prior[a]*scale/(1+n);
+        if(best<0||score>best_score){best=a;best_score=score;}
+    }
+    return best;
+}
+EXPORT int tetris_arena_backup(void* handle,const int32_t* path,int count,double value,double gamma,double* out) noexcept {
+    auto* p=static_cast<SearchArena*>(handle);
+    if(!p||!path||!out||count<0||!std::isfinite(value)||!std::isfinite(gamma))return -1;
+    for(int i=0;i<count;++i)if(path[i]<0||static_cast<size_t>(path[i])>=p->edges.size())return -1;
+    for(int i=count-1;i>=0;--i){
+        auto& edge=p->edges[path[i]];
+        value=edge.reward+gamma*value;
+        ++edge.visits;edge.total+=value;++p->nodes[edge.owner].visits;
+    }
+    *out=value;return 0;
+}
+EXPORT int tetris_arena_edge_stats(void* handle,int edge,int32_t* visits,double* total) noexcept {
+    auto* p=static_cast<SearchArena*>(handle);
+    if(!p||edge<0||static_cast<size_t>(edge)>=p->edges.size()||!visits||!total)return -1;
+    *visits=p->edges[edge].visits;*total=p->edges[edge].total;return 0;
+}

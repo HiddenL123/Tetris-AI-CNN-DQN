@@ -83,6 +83,19 @@ def packed_enabled():
     return _packed_mode=='1' and fast_engine() and exact_kernels() and movegen()=='bitparallel'
 
 
+_arena_mode=os.environ.get('TETRIS_NATIVE_ARENA','1')
+if _arena_mode not in ('0','1'):raise ValueError('TETRIS_NATIVE_ARENA must be 0 or 1')
+
+
+def configure_arena(enabled):
+    global _arena_mode
+    _arena_mode='1' if enabled else '0'
+
+
+def arena_enabled():
+    return _arena_mode=='1' and fast_engine()
+
+
 def library_path():
     digest = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
     suffix = '.dll' if sys.platform == 'win32' else ('.dylib' if sys.platform == 'darwin' else '.so')
@@ -132,6 +145,18 @@ def _load():
             lib.tetris_replay_rows.restype=integer
             for name in ('tetris_enumerate_rows','tetris_candidate_rows','tetris_lock_rows','tetris_garbage_rows','tetris_rows_health'):
                 getattr(lib,name).restype=integer
+            pointer=ctypes.c_void_p
+            double_ptr=ctypes.POINTER(ctypes.c_double)
+            lib.tetris_arena_create.argtypes=[integer];lib.tetris_arena_create.restype=pointer
+            lib.tetris_arena_destroy.argtypes=[pointer];lib.tetris_arena_destroy.restype=None
+            lib.tetris_arena_node.argtypes=[pointer];lib.tetris_arena_node.restype=integer
+            lib.tetris_arena_edge.argtypes=[pointer,integer,integer,ctypes.c_double];lib.tetris_arena_edge.restype=integer
+            lib.tetris_arena_select.argtypes=[pointer,integer,int_array,double_array,double_array,integer,*([ctypes.c_double]*4)]
+            lib.tetris_arena_select.restype=integer
+            lib.tetris_arena_backup.argtypes=[pointer,int_array,integer,ctypes.c_double,ctypes.c_double,double_ptr]
+            lib.tetris_arena_backup.restype=integer
+            lib.tetris_arena_edge_stats.argtypes=[pointer,integer,ctypes.POINTER(integer),double_ptr]
+            lib.tetris_arena_edge_stats.restype=integer
             _library = lib
         except (OSError, AttributeError) as error:
             _load_error = str(error)
@@ -179,7 +204,7 @@ def engine_config():
                 exact_kernels=bool(actual=='native' and _exact_kernels),
                 search_rng='splitmix64' if fast_engine() else 'python-mt19937',
                 abi=6 if actual=='native' else None,
-                packed_search=packed_enabled(),
+                packed_search=packed_enabled(),native_arena=arena_enabled(),
                 v12_features=sorted(_v12_features) if fast_engine() else [],
                 mcts_precision=_mcts_precision,
                 v13_features=sorted(_v13_features) if fast_engine() else [],
@@ -477,3 +502,40 @@ def packed_potential(board,hidden):
         raise RuntimeError('Invalid packed board health input')
     holes,buried,height=map(int,stats)
     return -min(4.,.04*holes+.005*buried+.015*max(0,height-12)**2)
+
+class NativeArena:
+    """Own native contiguous node/edge statistics for one MCTS decision."""
+    __slots__=('_handle','_lib')
+    def __init__(self,capacity=512):
+        self._lib=_library
+        self._handle=self._lib.tetris_arena_create(capacity)
+        if not self._handle:raise MemoryError('Cannot allocate native MCTS arena')
+    def close(self):
+        if self._handle:
+            self._lib.tetris_arena_destroy(self._handle);self._handle=None
+    def __del__(self):
+        if getattr(self,'_handle',None):self.close()
+    def node(self):
+        n=self._lib.tetris_arena_node(self._handle)
+        if n<0:raise MemoryError('Cannot allocate MCTS node')
+        return n
+    def edge(self,node,action,reward):
+        e=self._lib.tetris_arena_edge(self._handle,node,action,reward)
+        if e<0:raise RuntimeError('Cannot allocate MCTS edge')
+        return e
+    def select(self,node,order,q,prior,potential,exploration,k,alpha):
+        result=self._lib.tetris_arena_select(self._handle,node,order,q,prior,len(order),
+                                             potential,exploration,k,alpha)
+        if result<0:raise RuntimeError('Native PUCT failed')
+        return result
+    def backup(self,path,value,gamma):
+        ids=np.asarray(path,dtype=np.int32)
+        result=ctypes.c_double()
+        if self._lib.tetris_arena_backup(self._handle,ids,len(ids),value,gamma,ctypes.byref(result))!=0:
+            raise RuntimeError('Native backup failed')
+        return result.value
+    def edge_stats(self,edge):
+        n=ctypes.c_int();total=ctypes.c_double()
+        if self._lib.tetris_arena_edge_stats(self._handle,edge,ctypes.byref(n),ctypes.byref(total))!=0:
+            raise RuntimeError('Invalid native edge')
+        return n.value,total.value

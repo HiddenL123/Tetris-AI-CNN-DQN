@@ -38,6 +38,7 @@ class Edge:
     reward: float
     visits: int=0
     total: float=0.
+    arena_id: int=-1
 
 
 @dataclass(slots=True)
@@ -52,6 +53,8 @@ class Node:
     visits: int=0
     children: dict=field(default_factory=dict)
     remaining: object=None
+    arena_id: int=-1
+    native_order: object=None
 
 
 class Deadline(Exception):
@@ -71,6 +74,7 @@ class Search:
         self.sample_cache=cache.samples if cache is not None and native_search.v13_enabled('qcache') else None
         self.expansion_cache=cache.expansions if cache is not None and native_search.v13_enabled('persistent') else None
         self.graph={} if native_search.v13_enabled('graph') else None
+        self.arena=native_search.NativeArena() if native_search.arena_enabled() else None
         self.timings=dict(candidate_ms=0.,inference_ms=0.,simulation_ms=0.,cache_hits=0,evaluated_candidates=0,
                           cache_ms=0.,pathless_candidates=0,root_duplicates=0,
                           sample_hits=0,sample_misses=0,frontier_duplicates=0,
@@ -148,6 +152,16 @@ class Search:
             self.graph[key]=node;self.timings['graph_nodes']+=1
         self.timings['cache_ms']+=(time.perf_counter()-started)*1000.
         return node
+
+    def node_id(self,node):
+        if node.arena_id<0:node.arena_id=self.arena.node()
+        return node.arena_id
+
+    def attach(self,node,i,edge):
+        if self.arena is not None:
+            edge.arena_id=self.arena.edge(self.node_id(node),i,edge.reward)
+        node.children[i]=edge;self.expanded+=1
+        return edge
 
     def prepare(self,node):
         self.prepare_many([node])
@@ -231,6 +245,10 @@ class Search:
         node.q=q
         node.prior=priors(q,self.temperature)
         node.order=np.argsort(-q,kind='stable').tolist()
+        if self.arena is not None:
+            node.native_order=np.asarray(node.order,dtype=np.int32)
+            node.q=np.ascontiguousarray(q,dtype=np.float64)
+            node.prior=np.ascontiguousarray(node.prior,dtype=np.float64)
         node.potential=float(node.entries[0][1][0][1][-1]) if self.model.observation_version>=4 else 0.
 
     def child(self,node,i,entry=None):
@@ -261,8 +279,7 @@ class Search:
             # A hidden-row discrepancy can invalidate a live action in the
             # public simulation. Treat it as a failed sampled continuation.
             self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
-            edge=Edge(None,-10.);node.children[i]=edge;self.expanded+=1
-            return edge
+            return self.attach(node,i,Edge(None,-10.))
         board.clock+=1/board.placement_rate
         if self.fast:
             state=native_search.search_garbage(board,node.rng_state)
@@ -278,10 +295,12 @@ class Search:
         self.timings['simulation_ms']+=(time.perf_counter()-started)*1000.
         remaining=None if node.remaining is None else node.remaining-1
         edge=Edge(self.intern(board,state,remaining),float(reward))
-        node.children[i]=edge;self.expanded+=1
-        return edge
+        return self.attach(node,i,edge)
 
     def select(self,node):
+        if self.arena is not None:
+            return self.arena.select(self.node_id(node),node.native_order,node.q,node.prior,
+                                     node.potential,self.exploration,self.k,self.alpha)
         allowed=node.order[:widening(node.visits,len(node.order),self.k,self.alpha)]
         # First rollout is greedy. Afterwards use PUCT; unexplored children
         # receive their neural estimate as first-play value.
@@ -314,9 +333,12 @@ class Search:
             yield node
             value=float(node.q.max())+node.potential if node.entries else -10.
         # No Q summation: only actual discounted rewards plus one leaf value.
-        for parent,edge in reversed(path):
-            value=edge.reward+GAMMA*value
-            edge.visits+=1;edge.total+=value;parent.visits+=1
+        if self.arena is not None and path:
+            value=self.arena.backup([edge.arena_id for _,edge in path],value,GAMMA)
+        else:
+            for parent,edge in reversed(path):
+                value=edge.reward+GAMMA*value
+                edge.visits+=1;edge.total+=value;parent.visits+=1
         return dict(value=float(value),placements=placed,generated=int(generated),tsd=bool(named),
                     survived=bool(node is not None and not node.board.game_over and placed==depth and node.entries))
 
@@ -429,6 +451,8 @@ def choose(board,entries,model,tracker,device='cpu',depth=7,root_width=4,scenari
             for key,r in round_results.items():results[key].append(r)
             complete+=1
     except Deadline:pass
+    finally:
+        if search.arena is not None:search.arena.close()
     scores=[];details=[]
     if complete:
         for i in roots:
