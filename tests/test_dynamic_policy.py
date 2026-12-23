@@ -29,6 +29,15 @@ def fixture():
     return board,state,actions
 
 
+def small_source(attention=False):
+    return PrunedCombinedCNN(
+        width=8, compression=2, encoding='onehot',
+        cross_attention=attention, self_attention=attention,
+        base_projection=16, base_value_hidden=8, base_action_hidden=8,
+        delta_hidden=8, row_channels=2, column_channels=2,
+    )
+
+
 class GeometryTests(unittest.TestCase):
     def test_all_mirror_shapes(self):
         for p in range(7):
@@ -61,11 +70,31 @@ class GeometryTests(unittest.TestCase):
 
 
 class ModelTests(unittest.TestCase):
+    def test_shared_piece_context_and_board_heights(self):
+        from tetris_ai.residual_policy import ResidualPolicyValue
+
+        torch.set_num_threads(1)
+        source = small_source(attention=True)
+        inputs, _ = pack_batch([encode_position(*fixture())], 'cpu')
+        inputs[1][0, :7] = torch.tensor([0, -1, 1, 2, -1, 4, 5])
+        for cls, height in ((DynamicPolicyValue, 20), (ResidualPolicyValue, 22)):
+            with self.subTest(model=cls.__name__):
+                model = cls(source).eval()
+                tokens, heights = [], []
+                model.delta.piece_project.register_forward_pre_hook(
+                    lambda _, args: tokens.append(args[0].argmax(-1).tolist()))
+                model.delta.stem.register_forward_pre_hook(
+                    lambda _, args: heights.append(args[0].shape[2]))
+                model(*inputs)
+                self.assertEqual(tokens, [[[0, 7, 1, 2, 8, 4, 5, 8]]])
+                self.assertEqual(heights, [height])
+                self.assertFalse(hasattr(model.delta, 'q'))
+                self.assertTrue(hasattr(source.delta, 'q'))
+
+
     def test_ragged_forward_gradient_and_roundtrip(self):
         torch.set_num_threads(1)
-        source=PrunedCombinedCNN(width=8,compression=2,encoding='onehot',
-            cross_attention=False,self_attention=False,base_projection=16,
-            base_value_hidden=8,base_action_hidden=8,delta_hidden=8,row_channels=2,column_channels=2)
+        source = small_source()
         model=DynamicPolicyValue(source).eval()
         self.assertTrue(torch.equal(model.base.conv1.weight,source.base.conv1.weight))
         self.assertTrue(torch.equal(model.delta.blocks[0].c1.weight,source.delta.blocks[0].c1.weight))
@@ -97,9 +126,7 @@ class ResidualModelTests(unittest.TestCase):
     def test_residual_transfer_ragged_and_roundtrip(self):
         from tetris_ai.residual_policy import ResidualPolicyValue, RESIDUAL_ARCH
         torch.set_num_threads(1)
-        source=PrunedCombinedCNN(width=8,compression=2,encoding='onehot',
-            cross_attention=False,self_attention=False,base_projection=16,
-            base_value_hidden=8,base_action_hidden=8,delta_hidden=8,row_channels=2,column_channels=2)
+        source = small_source()
         model=ResidualPolicyValue(source).eval()
         self.assertFalse(hasattr(model,'base'))
         self.assertEqual(len(model.delta.blocks)+len(model.extension),5)

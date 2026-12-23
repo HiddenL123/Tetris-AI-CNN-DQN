@@ -16,6 +16,7 @@ import torch.nn.functional as F
 
 from . import native_search as native
 from .learning import recoverability_potential
+from .piece_encoding import tokenize_pieces
 from .rules import Rules
 from .tetris import TETROMINOS
 
@@ -235,26 +236,38 @@ class DynamicPolicyValue(nn.Module):
 
     def __init__(self,source,canonicalize=True):
         super().__init__()
-        if source.architecture!='combined_pruned_v1' or source.observation_version!=4 or source.delta.encoding!='onehot':
-            raise ValueError('Expected combined_pruned_v1 v4 onehot source')
-        self.canonicalize=bool(canonicalize)
-        self.source_config=dict(source.model_config)
-        self.recovery_weight=float(source.recovery_weight)
-        self.base=copy.deepcopy(source.base);self.delta=copy.deepcopy(source.delta)
-        # The old V branch is NOT a calibrated state value; preserve only
-        # its first learned representation, not its final Q prediction.
-        self.base.fc_V=nn.Sequential(self.base.fc_V[0],self.base.fc_V[1])
-        del self.base.fc_A
-        del self.delta.q;del self.delta.aux
-        self.extra_context=nn.Linear(EXTRA,96)
-        nn.init.zeros_(self.extra_context.weight);nn.init.zeros_(self.extra_context.bias)
+        self._init_source(source, canonicalize, include_base=True)
+        self._init_context()
         self.global_fuse=nn.Sequential(nn.Linear(self.source_config['base_projection']+
             self.source_config['base_value_hidden']+self.source_config['delta_hidden']+EXTRA,128),
             nn.LayerNorm(128),nn.SiLU())
         self.local=nn.Conv2d(64+self.delta.width,32,1)
         self.raw_local=nn.Conv2d(1,32,3,padding=1)
-        self.policy=nn.Sequential(nn.Linear(128+4*32+ACTION_FEATURES,96),nn.SiLU(),nn.Linear(96,1))
-        self.value=nn.Sequential(nn.Linear(128,64),nn.SiLU(),nn.Linear(64,1))
+        self._init_heads()
+
+    def _init_source(self, source, canonicalize, *, include_base):
+        if source.architecture!='combined_pruned_v1' or source.observation_version!=4 or source.delta.encoding!='onehot':
+            raise ValueError('Expected combined_pruned_v1 v4 onehot source')
+        self.canonicalize=bool(canonicalize)
+        self.source_config=dict(source.model_config)
+        self.recovery_weight=float(source.recovery_weight)
+        if include_base:
+            self.base = copy.deepcopy(source.base)
+            # Keep the learned representation, discard the original Q heads.
+            self.base.fc_V = self.base.fc_V[:2]
+            del self.base.fc_A
+        self.delta = copy.deepcopy(source.delta)
+        del self.delta.q, self.delta.aux
+
+    def _init_context(self):
+        self.extra_context = nn.Linear(EXTRA, 96)
+        nn.init.zeros_(self.extra_context.weight)
+        nn.init.zeros_(self.extra_context.bias)
+
+    def _init_heads(self, extra_features=0):
+        width = 128 + 4 * 32 + ACTION_FEATURES + extra_features
+        self.policy = nn.Sequential(nn.Linear(width, 96), nn.SiLU(), nn.Linear(96, 1))
+        self.value = nn.Sequential(nn.Linear(128, 64), nn.SiLU(), nn.Linear(64, 1))
 
     def backbone_parameters(self):
         return list(self.base.parameters())+list(self.delta.parameters())
@@ -265,34 +278,33 @@ class DynamicPolicyValue(nn.Module):
             raise ValueError('Expected batched pre-move tensors')
         if actions.shape!=(len(owner),ACTION_FEATURES) or cells.shape!=(len(owner),4):
             raise ValueError('Expected ragged action tensors')
-        b=board[:,:,2:];base=self.base;d=self.delta
-        ids=torch.cat((s[:,:7].long(),torch.full_like(s[:,:1].long(),-1)),1)
-        ids=torch.where(ids<0,8,ids)
-        ids=torch.cat((ids[:,:1],torch.where(ids[:,1:2]==8,7,ids[:,1:2]),ids[:,2:]),1)
-        hot=F.one_hot(ids,9).to(s.dtype)
-        # Classic and context-spatial trunks each run once per STATE.
-        x=F.relu(base.norm1(base.conv1(b)))
-        x=F.relu(base.norm2(base.conv2(x)))
-        x=F.relu(base.norm3(base.conv3(x)))
-        z=F.relu(base.fc_conv(x.flatten(1)))
+        # No candidate has been placed yet. The final piece slot is unknown.
+        ids = tokenize_pieces(torch.cat((s[:, :7], s.new_full((len(s), 1), -1)), 1))
+        hot = F.one_hot(ids, 9).to(s.dtype)
+        features, spatial, extras = self._encode_board(board, s, extra, actions, cells, owner, ids, hot)
+        spatial = spatial.permute(0, 2, 3, 1).reshape(len(board), 220, 32)
+        selected = spatial[owner[:, None], cells].reshape(len(owner), 128)
+        logits = self.policy(torch.cat((features[owner], selected, actions, *extras), 1))
+        return logits.flatten(), self.value(features).flatten()
+
+    def _context(self, s, extra, pieces):
+        d = self.delta
+        neutral = s.new_zeros((len(s), 4))
+        inputs = torch.cat((s[:, 7:] / d.scalar_scale[7:], neutral, pieces.flatten(1)), 1)
+        return d.context(inputs) + self.extra_context(extra)
+
+    def _encode_board(self, board, s, extra, actions, cells, owner, ids, hot):
+        b = board[:, :, 2:]
+        base, d = self.base, self.delta
+        x, z = base.board_features(b)
         cv=base.fc_V(torch.cat((z,(s/base.scalar_scale)[:,7:],hot[:,:7].flatten(1)),1))
         p=d.piece_project(hot)+d.position
-        neutral=torch.zeros((len(board),4),device=s.device,dtype=s.dtype)
-        ctx=d.context(torch.cat((s[:,7:]/d.scalar_scale[7:],neutral,p.flatten(1)),1))+self.extra_context(extra)
-        y=d.stem(torch.cat((b,d.coords.expand(len(board),-1,-1,-1)),1))
-        y=d.blocks[0](y,ctx)
-        if d.cross is not None:y=d.cross(y,p)
-        y=d.blocks[1](y,ctx)
-        if d.self_attn is not None:y=d.self_attn(y)
-        y=d.blocks[2](y,ctx)
-        dz=d.shared(torch.cat((d.compress(y).flatten(1),F.silu(d.column(y)).flatten(1),
-                               F.silu(d.row(y)).flatten(1),ctx),1))
+        ctx = self._context(s, extra, p)
+        y = d.spatial_features(b, d.coords, ctx, p)
+        dz = d.visible_readout(y, ctx)
         global_features=self.global_fuse(torch.cat((z,cv,dz,extra),1))
         spatial=F.silu(F.pad(self.local(torch.cat((x,y),1)),(0,0,2,0))+self.raw_local(board))
-        spatial=spatial.permute(0,2,3,1).reshape(len(board),220,32)
-        selected=spatial[owner[:,None],cells].reshape(len(owner),128)
-        logits=self.policy(torch.cat((global_features[owner],selected,actions),1)).flatten()
-        return logits,self.value(global_features).flatten()
+        return global_features, spatial, ()
 
     @torch.inference_mode()
     def evaluate(self,board,tracker,moves=None):

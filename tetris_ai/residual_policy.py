@@ -4,13 +4,11 @@ Preserves the dynamic policy ABI, but removes the classic CNN entirely.
 Shape embeddings are calculated from 28 static orientations per forward,
 not by evaluating each candidate's board.
 """
-import copy
 import torch
 from torch import nn
-import torch.nn.functional as F
 
 from .context_spatial import Block
-from .dynamic_policy import DynamicPolicyValue, SCALARS, EXTRA, ACTION_FEATURES
+from .dynamic_policy import DynamicPolicyValue, EXTRA
 from .tetris import TETROMINOS
 
 RESIDUAL_ARCH='dynamic_residual_policy_value_v2'
@@ -21,21 +19,14 @@ class ResidualPolicyValue(DynamicPolicyValue):
 
     def __init__(self,source,canonicalize=True):
         nn.Module.__init__(self)
-        if source.architecture!='combined_pruned_v1' or source.observation_version!=4 or source.delta.encoding!='onehot':
-            raise ValueError('Expected v4 combined onehot source')
-        self.canonicalize=bool(canonicalize)
-        self.source_config=dict(source.model_config)
-        self.recovery_weight=float(source.recovery_weight)
-        self.delta=copy.deepcopy(source.delta)
-        del self.delta.q;del self.delta.aux
+        self._init_source(source, canonicalize, include_base=False)
         d=self.delta;w=d.width
         # Preserve the trained three-block trunk and its global readout.
         # New blocks start as exact identity residuals.
         self.extension=nn.ModuleList(Block(w,di,d.config['film_bound']) for di in (1,2))
         for block in self.extension:
             nn.init.zeros_(block.c2.weight);nn.init.zeros_(block.c2.bias)
-        self.extra_context=nn.Linear(EXTRA,96)
-        nn.init.zeros_(self.extra_context.weight);nn.init.zeros_(self.extra_context.bias)
+        self._init_context()
         # Full 22 rows; maintain the original visible coordinate convention.
         yy,xx=torch.meshgrid(torch.arange(-2,20,dtype=torch.float32)*2/19-1,
                               torch.linspace(-1,1,10),indexing='ij')
@@ -57,9 +48,7 @@ class ResidualPolicyValue(DynamicPolicyValue):
         self.global_fuse=nn.Sequential(nn.Linear(self.source_config['delta_hidden']+2*w+EXTRA+96,128),
                                       nn.LayerNorm(128),nn.SiLU())
         self.local=nn.Sequential(nn.Conv2d(w,32,1),nn.SiLU())
-        self.policy=nn.Sequential(nn.Linear(128+4*32+ACTION_FEATURES+16+4,96),
-                                  nn.SiLU(),nn.Linear(96,1))
-        self.value=nn.Sequential(nn.Linear(128,64),nn.SiLU(),nn.Linear(64,1))
+        self._init_heads(extra_features=16 + 4)  # shape embedding and contacts
 
     def backbone_parameters(self):
         return list(self.delta.parameters())
@@ -83,39 +72,20 @@ class ResidualPolicyValue(DynamicPolicyValue):
         return torch.stack((lines,row_fill.mean(-1)/10,
                             below.float().mean(-1),(left.float()+right.float()).mean(-1)/2),1)
 
-    def forward(self,board,s,extra,actions,cells,owner):
-        if board.ndim!=4 or board.shape[1:]!=(1,22,10) or s.shape!=(len(board),SCALARS) or extra.shape!=(len(board),EXTRA):
-            raise ValueError('Expected batched pre-move tensors')
-        if actions.shape!=(len(owner),ACTION_FEATURES) or cells.shape!=(len(owner),4):
-            raise ValueError('Expected ragged action tensors')
-        d=self.delta
-        # Context retains the inherited piece-ID path, enriched by actual
-        # geometry. Empty hold and unknown remain distinct status tokens.
-        ids=torch.cat((s[:,:7].long(),torch.full_like(s[:,:1].long(),-1)),1)
-        ids=torch.where(ids<0,8,ids)
-        ids=torch.cat((ids[:,:1],torch.where(ids[:,1:2]==8,7,ids[:,1:2]),ids[:,2:]),1)
-        hot=F.one_hot(ids,9).to(s.dtype)
+    def _encode_board(self, board, s, extra, actions, cells, owner, ids, hot):
+        d = self.delta
         shapes=self.shape_encoder(self.shape_masks)
         canonical=torch.cat((shapes[::4],shapes.new_zeros((2,16))),0)
         p=d.piece_project(hot)+d.position+self.mask_adapter(canonical[ids])
         norm=self.preview_norm(p)
         p=p+self.preview_attention(norm,norm,norm,need_weights=False)[0]
-        neutral=s.new_zeros((len(board),4))
-        ctx=d.context(torch.cat((s[:,7:]/d.scalar_scale[7:],neutral,p.flatten(1)),1))+self.extra_context(extra)
-        x=d.stem(torch.cat((board,self.full_coords.expand(len(board),-1,-1,-1)),1))
-        x=d.blocks[0](x,ctx)
-        if d.cross is not None:x=d.cross(x,p)
-        x=d.blocks[1](x,ctx)
-        if d.self_attn is not None:x=d.self_attn(x)
-        x=d.blocks[2](x,ctx)
-        for block in self.extension:x=block(x,ctx)
-        vis=x[:,:,2:]
-        z=d.shared(torch.cat((d.compress(vis).flatten(1),F.silu(d.column(vis)).flatten(1),
-                               F.silu(d.row(vis)).flatten(1),ctx),1))
+        ctx = self._context(s, extra, p)
+        x = d.spatial_features(board, self.full_coords, ctx, p)
+        for block in self.extension:
+            x = block(x, ctx)
+        z = d.visible_readout(x[:, :, 2:], ctx)
         g=self.global_fuse(torch.cat((z,x.mean((2,3)),x.amax((2,3)),extra,ctx),1))
-        spatial=self.local(x).permute(0,2,3,1).reshape(len(board),220,32)
-        selected=spatial[owner[:,None],cells].reshape(len(owner),128)
+        spatial = self.local(x)
         piece=actions[:,10:17].argmax(1);rotation=actions[:,2:6].argmax(1)
         geometry=self.geometry_features(board,cells,owner)
-        logits=self.policy(torch.cat((g[owner],selected,actions,shapes[piece*4+rotation],geometry),1)).flatten()
-        return logits,self.value(g).flatten()
+        return g, spatial, (shapes[piece * 4 + rotation], geometry)

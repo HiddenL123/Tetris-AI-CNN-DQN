@@ -19,7 +19,7 @@ from curriculum.run_curriculum_v6 import atomic_json, atomic_torch
 from tetris_ai import native_search as native
 from tetris_ai.bag_search import PublicBagTracker, blind_states
 from tetris_ai.collection_io import writer_lock
-from tetris_ai.dynamic_policy import (DynamicPolicyValue, encode_bank_row, encode_board,
+from tetris_ai.dynamic_policy import (DynamicPolicyValue, encode_bank_row,
     legal_moves, pack_batch, save_model, load_model)
 from tetris_ai.model import load_multiplayer_weights, build_model
 from tetris_ai.residual_policy import ResidualPolicyValue

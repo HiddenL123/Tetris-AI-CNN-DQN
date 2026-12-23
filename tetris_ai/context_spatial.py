@@ -6,6 +6,7 @@ import math
 from torch import nn
 import torch.nn.functional as F
 from .model import MultiplayerCNN, candidate_tensors
+from .piece_encoding import tokenize_pieces
 
 # Canonical geometry comes from the engine, not a second hand-maintained table.
 AUX_NAMES = ('attack_5','attack_15','max_combo_10','topout_20','height_10','cavity_resolution_10')
@@ -22,9 +23,7 @@ def piece_tokens(s,a):
     raw = torch.cat((s[:,:7],a[:,3:4]),1)
     if not ((raw>=-1)&(raw<=6)&(raw==raw.round())).all():
         raise ValueError('Piece IDs must be integral -1 (unknown/empty) or0..6')
-    ids = raw.long()
-    t = torch.where(ids<0,8,ids)
-    return torch.cat((t[:,:1],torch.where(ids[:,1:2]<0,7,ids[:,1:2]),t[:,2:]),1)
+    return tokenize_pieces(raw)
 
 class Block(nn.Module):
     def __init__(self,w,d,bound):
@@ -103,6 +102,8 @@ class ContextSpatialV2(nn.Module):
         # Only mask/flat modes support external geometry without standard IDs.
         if geometry is None:
             t=piece_tokens(s,a); hot=F.one_hot(t,9).to(s.dtype)
+            if self.encoding == 'onehot':
+                return self.piece_project(hot) + self.position
             geometry=self.masks[t]; status=hot[:,:,7:9]
         else:
             if self.encoding not in ('mask','flat') or status is None:
@@ -112,8 +113,7 @@ class ContextSpatialV2(nn.Module):
             if not (((geometry==0)|(geometry==1)).all() and ((status==0)|(status==1)).all() and (status.sum(-1)<=1).all()):
                 raise ValueError('Geometry and exclusive status flags must be binary')
             hot=None
-        if self.encoding=='onehot': f=hot
-        elif self.encoding=='flat': f=torch.cat((geometry.flatten(2),status),2)
+        if self.encoding=='flat': f=torch.cat((geometry.flatten(2),status),2)
         else:
             z=self.geometry(geometry.reshape(-1,1,5,5)).reshape(s.shape[0],8,32)
             f=torch.cat((z,status),2)
@@ -126,13 +126,27 @@ class ContextSpatialV2(nn.Module):
         p=self.piece_features(s,a,geometry,status)
         a=a/self.action_scale
         c=self.context(torch.cat((s[:,7:]/self.scalar_scale[7:],a[:,:3],a[:,4:],p.flatten(1)),1))
-        x=self.stem(torch.cat((board,self.coords.expand(board.shape[0],-1,-1,-1)),1))
-        x=self.blocks[0](x,c)
-        if self.cross is not None: x=self.cross(x,p)
-        x=self.blocks[1](x,c)
-        if self.self_attn is not None: x=self.self_attn(x)
-        x=self.blocks[2](x,c)
-        return self.shared(torch.cat((self.compress(x).flatten(1),F.silu(self.column(x)).flatten(1),F.silu(self.row(x)).flatten(1),c),1))
+        return self.visible_readout(self.spatial_features(board, self.coords, c, p), c)
+
+    def spatial_features(self, board, coords, context, pieces):
+        """Apply the inherited three blocks at the caller's board height."""
+        x = self.stem(torch.cat((board, coords.expand(len(board), -1, -1, -1)), 1))
+        x = self.blocks[0](x, context)
+        if self.cross is not None:
+            x = self.cross(x, pieces)
+        x = self.blocks[1](x, context)
+        if self.self_attn is not None:
+            x = self.self_attn(x)
+        return self.blocks[2](x, context)
+
+    def visible_readout(self, x, context):
+        return self.shared(torch.cat((
+            self.compress(x).flatten(1),
+            F.silu(self.column(x)).flatten(1),
+            F.silu(self.row(x)).flatten(1),
+            context,
+        ), 1))
+
     def forward(self,board,scalars,action): return self.q(self.features(board,scalars,action))
     def forward_geometry(self,board,scalars,action,geometry,status):
         return self.q(self.features(board,scalars,action,geometry,status))

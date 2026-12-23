@@ -77,15 +77,15 @@ class DuelingDQNModel(nn.Module):
 
         self.optimizer = torch.optim.Adam(self.parameters(), lr=0.0001)
 
-    def forward(self, board, scalars, action):
-        # board: (B, C, H, W)
+    def board_features(self, board):
+        """Classic CNN feature map and its pooled board representation."""
         x = F.relu(self.norm1(self.conv1(board)))
         x = F.relu(self.norm2(self.conv2(x)))
         x = F.relu(self.norm3(self.conv3(x)))
+        return x, F.relu(self.fc_conv(x.flatten(1)))
 
-        x = x.view(x.size(0), -1)
-        x = F.relu(self.fc_conv(x))
-
+    def forward(self, board, scalars, action):
+        _, x = self.board_features(board)
         # scalars: (B, scalar_feature_dim)
         scalars = scalars / self.scalar_scale
         action = action / self.action_scale
@@ -162,10 +162,7 @@ class PieceEncodedCNN(DuelingDQNModel):
     def forward(self,board,scalars,action):
         from .piece_encoding import piece_tokens
         pieces=self.encoder(piece_tokens(scalars,action))
-        x=F.relu(self.norm1(self.conv1(board)))
-        x=F.relu(self.norm2(self.conv2(x)))
-        x=F.relu(self.norm3(self.conv3(x))).flatten(1)
-        x=F.relu(self.fc_conv(x))
+        _, x = self.board_features(board)
         normalized=scalars/self.scalar_scale
         # Drop piece IDs and all three opponent-derived summaries entirely.
         context=torch.cat((normalized[:,7:20],normalized[:,23:],pieces[:,:7].flatten(1)),dim=1)
@@ -227,10 +224,7 @@ class MultiplayerCNN(DuelingDQNModel):
         if self.architecture=='classic_onehot':
             from .piece_encoding import piece_tokens
             pieces=F.one_hot(piece_tokens(scalars,action),num_classes=9).to(scalars.dtype)
-            x=F.relu(self.norm1(self.conv1(board)))
-            x=F.relu(self.norm2(self.conv2(x)))
-            x=F.relu(self.norm3(self.conv3(x))).flatten(1)
-            x=F.relu(self.fc_conv(x))
+            _, x = self.board_features(board)
             normalized=scalars/self.scalar_scale
             common=torch.cat((x,normalized[:,7:],pieces[:,:7].flatten(1)),dim=1)
             act=action/self.action_scale

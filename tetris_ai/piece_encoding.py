@@ -36,10 +36,13 @@ class PieceEncoder(nn.Module):
         return F.relu(self.projection(x)).reshape(*shape,16)
 
 
-def piece_tokens(scalars,action):
-    ids=torch.cat((scalars[:,:7],action[:,3:4]),dim=1).long()
-    # Position1 is held piece; elsewhere -1 means unknown future identity.
-    tokens=torch.where(ids<0,8,ids)
-    tokens=tokens.clone()
-    tokens[:,1]=torch.where(ids[:,1]<0,7,ids[:,1])
-    return tokens
+def tokenize_pieces(raw):
+    """Token 7 means empty hold. Token 8 means any other unknown piece."""
+    ids = raw.long()
+    tokens = torch.where(ids < 0, 8, ids)
+    hold = torch.where(ids[:, 1:2] < 0, 7, ids[:, 1:2])
+    return torch.cat((tokens[:, :1], hold, tokens[:, 2:]), dim=1)
+
+
+def piece_tokens(scalars, action):
+    return tokenize_pieces(torch.cat((scalars[:, :7], action[:, 3:4]), dim=1))
