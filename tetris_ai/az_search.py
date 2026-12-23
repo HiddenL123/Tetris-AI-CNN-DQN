@@ -11,6 +11,7 @@ from .dynamic_policy import encode_position, legal_moves, pack_batch, last_class
 from .native_full_search import Config, _tables, _ptr, supports, I,D,P,IP,DP,RP,UP
 from .packed_board import PackedBoard
 from .az_value import base_values
+from .az_guidance import mix_prior
 
 EVAL=ct.CFUNCTYPE(I,P,I,RP,IP,DP,IP,IP,DP,IP,IP,DP,DP)
 
@@ -56,7 +57,8 @@ class Session:
 
 def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=64,batch=8,
            cpuct=4.,widen_k=6.,widen_alpha=.5,noise=.0,noise_alpha=.15,temperature=0.,
-           value_mode='network',value_scale=1.,value_bias=0.):
+           value_mode='network',value_scale=1.,value_bias=0.,
+           guide=None,guide_weight=0.,fresh_root=False):
     """Return original legal move, visits aligned to moves, and diagnostics.
 
     Chance outcomes are newly observed public queues and actual sampled garbage.
@@ -72,9 +74,17 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
     started=time.perf_counter()
     moves=legal_moves(board) if moves is None else list(moves)
     if not moves:raise ValueError('No legal placements')
+    if not np.isfinite(guide_weight) or not 0<=guide_weight<=1 or (guide_weight and guide is None):
+        raise ValueError('Invalid root guidance configuration')
+    # ABI 9 caches node priors, including previously internal nodes. A
+    # root-only override must never reuse an unmodified internal prior.
+    # Use fresh sessions for BOTH guided and matched control experiments.
+    expert=guide.prior(board,moves) if guide_weight else None
+    root_pending=expert is not None
+    az_best=expert_best=None
     target_mode=getattr(model,'value_target_mode','base')
     calibration=(value_mode,float(value_scale),float(value_bias),target_mode)
-    if getattr(session,'calibration',None)!=calibration:
+    if fresh_root or guide_weight or getattr(session,'calibration',None)!=calibration:
         session.close();session.handle=session.lib.tetris_az_session_create()
         if not session.handle:raise MemoryError('Cannot reset calibrated search session')
         session.calibration=calibration
@@ -108,7 +118,7 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
     failure=[];inference_ms=0.
     @EVAL
     def evaluate(_,n,b,m,c,po,pl,pd,ao,a,outp,outv):
-        nonlocal inference_ms
+        nonlocal inference_ms,root_pending,az_best,expert_best
         tick=time.perf_counter()
         try:
             masks=np.ctypeslib.as_array(b,shape=(n*22,)).reshape(n,22)
@@ -148,6 +158,12 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
             v=value_scale*v+value_bias
             for lo,hi in zip(ac[:-1],ac[1:]):
                 p=flat[lo:hi];p[:]=np.exp(p-p.max());p/=p.sum()
+            if root_pending:
+                # Native run evaluates the freshly allocated root alone first.
+                if n!=1 or not np.array_equal(raw,actions):raise RuntimeError('Unexpected first callback: root actions differ')
+                az_best=int(flat.argmax());expert_best=int(expert.argmax())
+                flat[:]=mix_prior(flat,expert,guide_weight)
+                root_pending=False
             if not np.isfinite(flat).all() or not np.isfinite(v).all():raise FloatingPointError('Nonfinite V2 inference')
             np.ctypeslib.as_array(outp,shape=(len(flat),))[:]=flat
             np.ctypeslib.as_array(outv,shape=(n,))[:]=v
@@ -161,11 +177,14 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
         _ptr(offsets,IP),len(moves),seed&((1<<64)-1),depth,simulations,batch,cpuct,widen_k,widen_alpha,
         noise,noise_alpha,temperature,evaluate,None,ct.byref(st),_ptr(visits,IP),_ptr(priors,DP))
     if failure:raise failure[0]
+    if root_pending:raise RuntimeError('Guided root evaluation was not called')
     if status or st.completed!=simulations or visits.sum()!=simulations or not 0<=st.selected<len(moves):
         raise RuntimeError(f'V2 native PUCT failed: status={status}, completed={st.completed}')
     report={k:getattr(st,k) for k,_ in Report._fields_}
     report.update(elapsed_ms=1000*(time.perf_counter()-started),inference_ms=inference_ms,
                   depth=depth,legal=len(moves),baseline=int(priors.argmax()),
                   chosen_prior=float(priors[st.selected]),visited_actions=int((visits>0).sum()),
-                  root_value=float(st.value))
+                  root_value=float(st.value),guide_weight=float(guide_weight),
+                  az_prior_best=az_best,expert_prior_best=expert_best,
+                  overrides_both=(int(st.selected)!=az_best and int(st.selected)!=expert_best) if az_best is not None else None)
     return int(st.selected),moves,visits,report
