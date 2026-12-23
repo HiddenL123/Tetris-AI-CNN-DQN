@@ -20,7 +20,7 @@ def digest(path):
     return h.hexdigest()
 
 
-def connect(path):
+def connect(path, protocol=PROTOCOL):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=30)
@@ -43,8 +43,8 @@ def connect(path):
         PRIMARY KEY(first,second,profile,seed), CHECK(first <> second));
     ''')
     with db:
-        db.execute("INSERT OR IGNORE INTO metadata VALUES('protocol',?)", (PROTOCOL,))
-        if db.execute("SELECT value FROM metadata WHERE key='protocol'").fetchone()[0] != PROTOCOL:
+        db.execute("INSERT OR IGNORE INTO metadata VALUES('protocol',?)", (protocol,))
+        if db.execute("SELECT value FROM metadata WHERE key='protocol'").fetchone()[0] != protocol:
             raise ValueError('Incompatible ladder protocol; use a separate database')
         for style in ('balanced', 'aggressive', 'defensive'):
             name = f'heuristic_{style}_v1'
