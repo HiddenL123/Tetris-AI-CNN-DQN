@@ -123,7 +123,7 @@ def reroot_enabled():
 
 
 def library_path():
-    digest = hashlib.sha256(SOURCE.read_bytes()+SOURCE.with_name('full_search.hpp').read_bytes()+SOURCE.with_name('public_bag.hpp').read_bytes()).hexdigest()[:16]
+    digest = hashlib.sha256(SOURCE.read_bytes()+SOURCE.with_name('full_search.hpp').read_bytes()+SOURCE.with_name('public_bag.hpp').read_bytes()+SOURCE.with_name('az_search.hpp').read_bytes()).hexdigest()[:16]
     suffix = '.dll' if sys.platform == 'win32' else ('.dylib' if sys.platform == 'darwin' else '.so')
     return SOURCE.with_name('search_' + digest + suffix)
 
@@ -136,7 +136,7 @@ def _load():
             lib = ctypes.CDLL(str(library_path()))
             lib.tetris_search_abi.argtypes = []
             lib.tetris_search_abi.restype = ctypes.c_int
-            if lib.tetris_search_abi() != 8:
+            if lib.tetris_search_abi() != 9:
                 raise OSError('Native search ABI mismatch; rebuild the module')
             byte_array = np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')
             int_array = np.ctypeslib.ndpointer(dtype=np.int32, flags='C_CONTIGUOUS')
@@ -229,7 +229,7 @@ def engine_config():
     return dict(engine=_engine,backend=actual,movegen=movegen() if actual=='native' else 'python',
                 exact_kernels=bool(actual=='native' and _exact_kernels),
                 search_rng='splitmix64' if fast_engine() else 'python-mt19937',
-                abi=8 if actual=='native' else None,
+                abi=9 if actual=='native' else None,
                 full_native=full_enabled(),reroot=reroot_enabled(),
                 packed_search=packed_enabled(),native_arena=arena_enabled(),
                 v12_features=sorted(_v12_features) if fast_engine() else [],

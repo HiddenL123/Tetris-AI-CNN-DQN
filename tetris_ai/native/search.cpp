@@ -14,7 +14,7 @@
 #define EXPORT extern "C" __attribute__((visibility("default")))
 #endif
 
-EXPORT int tetris_search_abi() { return 8; }
+EXPORT int tetris_search_abi() { return 9; }
 
 struct Node {
     int x, y, rotation, last, depth, parent;
@@ -678,3 +678,5 @@ EXPORT int tetris_arena_edge_stats(void* handle,int edge,int32_t* visits,double*
 
 #include "public_bag.hpp"
 #include "full_search.hpp"
+
+#include "az_search.hpp"

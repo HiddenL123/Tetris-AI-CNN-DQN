@@ -393,9 +393,11 @@ class BattleMatch:
         self._context()
         return {} if self.outcome else self.player.get_next_states()
 
-    def step(self, action, sequence, mode="fast", render=False, opponent_model=None, *, opponent_chooser=None):
+    def step(self, action, sequence, mode="fast", render=False, opponent_model=None, *, opponent_chooser=None, opponent_move_provider=None):
         if self.outcome:
             raise RuntimeError("Reset a finished match before stepping")
+        if opponent_move_provider is not None and (opponent_model is not None or opponent_chooser is not None):
+            raise ValueError('Use one opponent policy interface')
         if opponent_model is not None and self.enemy.observation_version != opponent_model.observation_version:
             raise ValueError('Opponent observation mismatch; call set_opponent_model before play')
         before_phi=self.recovery_weight*recoverability_potential(self.player.board[self.player.hidden_rows:])
@@ -409,26 +411,36 @@ class BattleMatch:
         while self.credit>=1 and not self.player.game_over and not self.enemy.game_over:
             self.credit-=1
             self._context()
-            candidates=self.enemy.get_next_states()
-            if not candidates:
-                self.enemy.game_over=True
-                break
-            if opponent_chooser is not None:
-                enemy_action=opponent_chooser(self.enemy,candidates)
-                if enemy_action not in candidates:raise ValueError('Opponent chooser returned an illegal action')
-                _,seq=candidates[enemy_action]
-            elif opponent_model is None:
-                enemy_action,(_,seq)=heuristic_choice(candidates,self.style)
+            if opponent_move_provider is not None:
+                # Trusted native legal-move provider; avoid computing DQN
+                # candidate afterstates just to feed a V2 policy.
+                move=opponent_move_provider(self.enemy)
+                if move is None:
+                    self.enemy.game_over=True
+                    break
+                enemy_action,seq=move
+                if not seq:raise ValueError('Opponent provider requires a legal movement witness')
             else:
-                entries=list(candidates.items())
-                device=next(opponent_model.parameters()).device
-                values=opponent_model.batch_predict([v[0] for _,v in entries],device)
-                enemy_action,(_,seq)=entries[int(np.argmax(values))]
-            self.enemy.play_moves(enemy_action,move_seq=seq,mode='realistic' if opponent_chooser is not None else 'fast')
+                candidates=self.enemy.get_next_states()
+                if not candidates:
+                    self.enemy.game_over=True
+                    break
+                if opponent_chooser is not None:
+                    enemy_action=opponent_chooser(self.enemy,candidates)
+                    if enemy_action not in candidates:raise ValueError('Opponent chooser returned an illegal action')
+                    _,seq=candidates[enemy_action]
+                elif opponent_model is None:
+                    enemy_action,(_,seq)=heuristic_choice(candidates,self.style)
+                else:
+                    entries=list(candidates.items())
+                    device=next(opponent_model.parameters()).device
+                    values=opponent_model.batch_predict([v[0] for _,v in entries],device)
+                    enemy_action,(_,seq)=entries[int(np.argmax(values))]
+            self.enemy.play_moves(enemy_action,move_seq=seq,mode='realistic' if opponent_chooser is not None or opponent_move_provider is not None else 'fast')
             self.player.enqueue(self.enemy.resolve_garbage(self.rng))
             if hasattr(self,'exposure_counts'):
                 self.exposure_counts['opponent_placements'] += 1
-                self.exposure_counts['cnn_decisions' if opponent_model is not None else 'heuristic_decisions'] += 1
+                self.exposure_counts['cnn_decisions' if opponent_model is not None or opponent_move_provider is not None else 'heuristic_decisions'] += 1
                 self.exposure_counts['opponent_generated'] += self.enemy.last_attack
                 self.exposure_counts['opponent_sent'] += self.enemy.last_sent
         if self.player.game_over and self.enemy.game_over:
