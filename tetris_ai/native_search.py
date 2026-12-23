@@ -229,7 +229,7 @@ def engine_config():
     return dict(engine=_engine,backend=actual,movegen=movegen() if actual=='native' else 'python',
                 exact_kernels=bool(actual=='native' and _exact_kernels),
                 search_rng='splitmix64' if fast_engine() else 'python-mt19937',
-                abi=8 if actual=='native' else None,
+                abi=9 if actual=='native' else None,
                 full_native=full_enabled(),reroot=reroot_enabled(),
                 packed_search=packed_enabled(),native_arena=arena_enabled(),
                 v12_features=sorted(_v12_features) if fast_engine() else [],

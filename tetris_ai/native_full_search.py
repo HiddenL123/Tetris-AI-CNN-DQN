@@ -53,7 +53,7 @@ def _ptr(a,kind):
 
 def _configure():
     lib=native._load()
-    if lib is None:raise RuntimeError('Native search library unavailable; rebuild ABI 8')
+    if lib is None:raise RuntimeError('Native search library unavailable; rebuild ABI 9')
     lib.tetris_full_session_create.argtypes=[];lib.tetris_full_session_create.restype=P
     lib.tetris_full_session_destroy.argtypes=[P];lib.tetris_full_session_destroy.restype=None
     lib.tetris_full_search.argtypes=[
