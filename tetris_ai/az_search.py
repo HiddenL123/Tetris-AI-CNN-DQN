@@ -54,7 +54,8 @@ class Session:
 
 
 def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=64,batch=8,
-           cpuct=4.,widen_k=6.,widen_alpha=.5,noise=.0,noise_alpha=.15,temperature=0.):
+           cpuct=4.,widen_k=6.,widen_alpha=.5,noise=.0,noise_alpha=.15,temperature=0.,
+           value_mode='network',value_scale=1.,value_bias=0.):
     """Return original legal move, visits aligned to moves, and diagnostics.
 
     Chance outcomes are newly observed public queues and actual sampled garbage.
@@ -65,9 +66,16 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
             or board.game_over or tracker.queue!=list(board.queue)
             or not set(tracker.remaining)<=set(range(7)) or board.garbage_queue):
         raise ValueError('V2 search requires live standard v4 board, empty legacy garbage queue, matching eval model and public tracker')
+    if value_mode not in ('network','heuristic','zero') or not np.isfinite([value_scale,value_bias]).all() or value_scale<=0:
+        raise ValueError('Invalid leaf value calibration')
     started=time.perf_counter()
     moves=legal_moves(board) if moves is None else list(moves)
     if not moves:raise ValueError('No legal placements')
+    calibration=(value_mode,float(value_scale),float(value_bias))
+    if getattr(session,'calibration',None)!=calibration:
+        session.close();session.handle=session.lib.tetris_az_session_create()
+        if not session.handle:raise MemoryError('Cannot reset calibrated search session')
+        session.calibration=calibration
     session.bind(model)
     shapes,kicks,counts,corners,attacks,rule_vec=_tables(board)
     config=Config(shapes=_ptr(shapes,IP),kicks=_ptr(kicks,IP),counts=_ptr(counts,IP),
@@ -128,6 +136,13 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
                 logits,values=model(*tensors)
                 flat=logits.detach().cpu().numpy().astype(np.float64)
                 v=values.detach().cpu().numpy().astype(np.float64)
+            if value_mode=='heuristic':
+                visible=dense[:,2:,:].astype(bool)
+                heights=np.where(visible.any(axis=1),20-visible.argmax(axis=1),0)
+                holes=(np.maximum.accumulate(visible,axis=1)&~visible).sum(axis=(1,2))
+                v=-.20*holes-.10*heights.max(axis=1)-.025*np.abs(np.diff(heights,axis=1)).sum(axis=1)
+            elif value_mode=='zero':v=np.zeros(n,np.float64)
+            v=value_scale*v+value_bias
             for lo,hi in zip(ac[:-1],ac[1:]):
                 p=flat[lo:hi];p[:]=np.exp(p-p.max());p/=p.sum()
             if not np.isfinite(flat).all() or not np.isfinite(v).all():raise FloatingPointError('Nonfinite V2 inference')
