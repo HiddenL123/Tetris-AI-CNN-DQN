@@ -10,6 +10,7 @@ from . import native_search as native
 from .dynamic_policy import encode_position, legal_moves, pack_batch, last_class
 from .native_full_search import Config, _tables, _ptr, supports, I,D,P,IP,DP,RP,UP
 from .packed_board import PackedBoard
+from .az_value import base_values
 
 EVAL=ct.CFUNCTYPE(I,P,I,RP,IP,DP,IP,IP,DP,IP,IP,DP,DP)
 
@@ -71,7 +72,8 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
     started=time.perf_counter()
     moves=legal_moves(board) if moves is None else list(moves)
     if not moves:raise ValueError('No legal placements')
-    calibration=(value_mode,float(value_scale),float(value_bias))
+    target_mode=getattr(model,'value_target_mode','base')
+    calibration=(value_mode,float(value_scale),float(value_bias),target_mode)
     if getattr(session,'calibration',None)!=calibration:
         session.close();session.handle=session.lib.tetris_az_session_create()
         if not session.handle:raise MemoryError('Cannot reset calibrated search session')
@@ -136,6 +138,7 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
                 logits,values=model(*tensors)
                 flat=logits.detach().cpu().numpy().astype(np.float64)
                 v=values.detach().cpu().numpy().astype(np.float64)
+            if value_mode=='network':v=base_values(v,dense,model.recovery_weight,target_mode)
             if value_mode=='heuristic':
                 visible=dense[:,2:,:].astype(bool)
                 heights=np.where(visible.any(axis=1),20-visible.argmax(axis=1),0)
