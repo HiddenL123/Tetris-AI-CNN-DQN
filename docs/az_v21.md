@@ -180,3 +180,32 @@ This writes a separate database, not ratings/ladder.sqlite3. Use
 --search in a separate output directory for search-assisted ratings.
 The code changes have not been executed against the real Windows
 native build, CUDA, or local datasets in the source editing environment.
+
+## Frozen champion-guided MCTS experiment
+
+Use the current DQN champion's greedy Q values (not a nested MCTS). The
+expert is frozen, the root afterstates use public information only, and
+exact legal action identities are aligned before softmax (temperature .15).
+The expert distribution is blended with the AZ root prior at weights
+0/.10/.25/.50. All internal nodes and value backups remain AZ-only.
+No legal action is deliberately pruned by the adviser. ABI 9 unchanged.
+Because cached internal priors cannot safely be overridden only at the root,
+all six benchmark arms use fresh sessions each placement, including both
+controls. Compare against these fresh controls, not only historical rerooted
+results. This may increase latency. No integration into training defaults.
+
+```powershell
+git pull --ff-only
+python -B -m unittest discover -s tests -p "test_az_guidance.py" -v
+Get-ChildItem logs,best_models -Recurse -File -Filter *.pth | Where-Object { $_.FullName -match 'opens.recovery' }
+# Set $champion to the verified actual DQN champion file from the listing.
+python -u -B -m evaluation.run_az_guidance --model $model --champion $champion --output logs/az-v21-guidance
+```
+
+Six arms, 36 games each by default. Each completed arm writes its own
+results.json and the root summary.json is refreshed after each arm. The
+same command skips completed arms after verifying the protocol and hashes.
+Interrupted arms restart. Optional --arms selects a subset; --full-panel
+adds the archived CNN roster in a separate output directory. The runner
+logs model disagreement and decisions overriding both root preferences.
+Local CUDA/native integration tests remain to be run.
