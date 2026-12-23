@@ -13,6 +13,7 @@ from curriculum.distillation.run_dynamic_policy import engine
 from evaluation.evaluate_az_panel import roster,search_args
 from tetris_ai.az_population import match,load_entry
 from tetris_ai.dynamic_policy import load_model,encode_position,pack_batch
+from tetris_ai.az_value import base_values
 from tetris_ai.rating import digest
 from tetris_ai.rules import PROFILES
 
@@ -40,7 +41,8 @@ def predict(model,rows,device,batch):
         group=rows[start:start+batch]
         inputs,_=pack_batch([encode_position(r['board'],r['state'],r['actions'],model.canonicalize) for r in group],device)
         _,values=model(*inputs)
-        predictions.extend(values.detach().cpu().reshape(-1).tolist())
+        pred=base_values(values.detach().cpu().reshape(-1).numpy(),np.stack([r['board'] for r in group]),model.recovery_weight,getattr(model,'value_target_mode','base'))
+        predictions.extend(pred.tolist())
     return predictions
 
 def collect(a,model,opponents,seed):
