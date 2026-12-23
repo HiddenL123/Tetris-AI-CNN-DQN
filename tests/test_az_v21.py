@@ -14,6 +14,8 @@ from evaluation.calibrate_az_value import fit_affine,metrics
 from rl.pbt.run_az_ranked_pbt import sample_battle,distinct_archive
 from tetris_ai.az_population import choose_donors,replay_mix,offense_groups,match
 from tetris_ai.az_replay import write_policy,read_policy
+from tetris_ai.az_value import potential,shaped_target,base_values
+from tetris_ai.learning import recoverability_potential
 from tetris_ai.dynamic_policy import pack_batch,encode_board
 from tetris_ai import native_search as native
 
@@ -61,6 +63,14 @@ class PopulationTests(unittest.TestCase):
             np.testing.assert_array_equal(result[0][1],p)
             with self.assertRaises(ValueError):read_policy(item|{'sha256':'changed'})
             with self.assertRaises(ValueError):write_policy(Path(folder)/'bad.pt',[(enc,p*2)])
+
+    def test_exact_dqn_potential_conversion(self):
+        boards=np.random.default_rng(17).integers(0,2,size=(5,22,10))
+        expected=[.7*recoverability_potential(b[2:]) for b in boards]
+        np.testing.assert_allclose(potential(boards,.7),expected)
+        base=np.arange(5,dtype=float)
+        shaped=[shaped_target(z,b,.7,'dqn-shaped') for z,b in zip(base,boards)]
+        np.testing.assert_allclose(base_values(shaped,boards,.7,'dqn-shaped'),base,atol=1e-10)
 
     def test_calibration_fit_and_negative_slope(self):
         x=np.arange(10,dtype=float);y=2*x+3
