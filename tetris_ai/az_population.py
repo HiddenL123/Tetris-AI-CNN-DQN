@@ -73,7 +73,9 @@ def match(a,first,second,seed,profile,*,search_seats=(),record_seats=(),explore=
                 if isinstance(m,str):action,(_,seq)=heuristic_choice(candidates,m)
                 else:
                     entries=list(candidates.items())
-                    q=m.batch_predict(blind_states([v[0] for _,v in entries]),next(m.parameters()).device)
+                    states=[v[0] for _,v in entries]
+                    if getattr(a,'blind_cnn',False):states=blind_states(states)
+                    q=m.batch_predict(states,next(m.parameters()).device)
                     action,(_,seq)=entries[int(np.argmax(q))]
             times[i].append(1000*(time.perf_counter()-tick))
             return action,seq,1+int(action[2] and b.held_piece==-1)
@@ -92,7 +94,9 @@ def match(a,first,second,seed,profile,*,search_seats=(),record_seats=(),explore=
                 tetris[i]+=int(b.last_lines==4)
                 peaks[i]=max(peaks[i],board_health(b.board[b.hidden_rows:])['holes'])
                 if i in record_seats:
-                    rows[i][-1]['reward']=min(1.,.05*b.last_sent+.025*b.last_cancelled)
+                    rows[i][-1].update(reward=min(1.,.05*b.last_sent+.025*b.last_cancelled),
+                        attack_event=bool(b.last_lines==4 or (b.last_spin=='T Full' and b.last_lines>=2)),
+                        generated=int(b.last_attack))
                 if not env.outcome and trackers[i] is not None:trackers[i].advance(b.queue,picked[i][2])
     bonus={'win':10.,'loss':-10.}.get(env.outcome,0.)
     details=[]
@@ -112,6 +116,18 @@ def match(a,first,second,seed,profile,*,search_seats=(),record_seats=(),explore=
             search_changed_fraction=float(np.mean([x['selected']!=x['baseline'] for x in r])) if r else None,
             mean_visited_actions=float(np.mean([x['visited_actions'] for x in r])) if r else None))
     return rows[0]+rows[1],details
+
+def offense_groups(rows,recovery=False,threshold=.25,window=7):
+    # Preserve true returns of the full episode; only the sampling stratum changes.
+    if recovery:return {'recovery':rows}
+    offensive=set()
+    if rows and sum(r.get('generated',0) for r in rows)/len(rows)>=threshold:
+        for i,r in enumerate(rows):
+            if r.get('attack_event'):
+                offensive.update(range(max(0,i-window+1),i+1))
+    return {k:v for k,v in (
+        ('normal',[r for i,r in enumerate(rows) if i not in offensive]),
+        ('offense',[r for i,r in enumerate(rows) if i in offensive])) if v}
 
 def rank_key(games):
     return score(games)
