@@ -62,6 +62,8 @@ def reference_attack(b,t,path,seed):
 
 def rollout(a,model,root,seed,*,search=True):
     b=copy.deepcopy(root['env'].player)
+    from tetris_ai.native_full_search import supports
+    if not supports(b) or b.hold_used:return [],dict(eligible=False,reason='unsupported_or_midhold_root')
     rng=random.Random(seed)
     try:t=public_bag(b.current_piece,b.queue,rng,root.get('public_phase'))
     except ValueError:return [],dict(eligible=False,reason='incompatible_public_bag')
