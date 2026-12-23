@@ -123,7 +123,7 @@ def reroot_enabled():
 
 
 def library_path():
-    digest = hashlib.sha256(SOURCE.read_bytes()+SOURCE.with_name('full_search.hpp').read_bytes()+SOURCE.with_name('public_bag.hpp').read_bytes()).hexdigest()[:16]
+    digest = hashlib.sha256(SOURCE.read_bytes()+SOURCE.with_name('full_search.hpp').read_bytes()+SOURCE.with_name('public_bag.hpp').read_bytes()+SOURCE.with_name('az_search.hpp').read_bytes()).hexdigest()[:16]
     suffix = '.dll' if sys.platform == 'win32' else ('.dylib' if sys.platform == 'darwin' else '.so')
     return SOURCE.with_name('search_' + digest + suffix)
 
@@ -136,7 +136,7 @@ def _load():
             lib = ctypes.CDLL(str(library_path()))
             lib.tetris_search_abi.argtypes = []
             lib.tetris_search_abi.restype = ctypes.c_int
-            if lib.tetris_search_abi() != 8:
+            if lib.tetris_search_abi() != 9:
                 raise OSError('Native search ABI mismatch; rebuild the module')
             byte_array = np.ctypeslib.ndpointer(dtype=np.uint8, flags='C_CONTIGUOUS')
             int_array = np.ctypeslib.ndpointer(dtype=np.int32, flags='C_CONTIGUOUS')
