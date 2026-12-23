@@ -150,7 +150,6 @@ class Client:
         if self.expected is not None:
             geometry,hold,tail,combo,b2b=self.expected
             actual=msg['queue']
-            if msg['board'][:22]==geometry[::-1] and False:pass
             # Compare occupancy, not colors. TBP has no garbage update.
             same=(np.array_equal(np.asarray(b.board),geometry) and msg['hold']==hold
                   and actual[:len(tail)]==tail and msg['combo']==combo and msg['back_to_back']==b2b)
