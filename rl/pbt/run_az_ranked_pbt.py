@@ -43,12 +43,16 @@ def sample_battle(rng,pools,n,offense,recovery):
     no, nr=round(n*offense),round(n*recovery)
     no=min(n,no);nr=min(n-no,nr)
     plan={'normal':n-no-nr,'offense':no,'recovery':nr}
-    all_rows=[r for v in pools.values() for r in v]
-    if not all_rows:raise ValueError('No battle replay')
+    if not any(pools.values()):raise ValueError('No battle replay')
+    all_rows=None
     result=[];fallback=0
     for category,count in plan.items():
         pool=pools[category]
-        if not pool:fallback+=count;pool=all_rows
+        if not count:continue
+        if not pool:
+            fallback+=count
+            if all_rows is None:all_rows=[r for v in pools.values() for r in v]
+            pool=all_rows
         result.extend(rng.choices(pool,k=count))
     return result,fallback
 
@@ -199,6 +203,7 @@ def distinct_archive(items,tactical=False):
 
 def tactical_validation(a,model,bank,folder,seed,split='validation'):
     _,reports=collect(a,model,bank,split,seed,a.tactical_validation_roots,search=False)
+    bank_attempted=len(reports);bank_eligible=sum(x['eligible'] for x in reports)
     _,extra=collect_tetris(a,model,seed+500000,a.tetris_roots,search=False)
     reports+=extra
     eligible=[x for x in reports if x['eligible']]
@@ -209,7 +214,7 @@ def tactical_validation(a,model,bank,folder,seed,split='validation'):
         families[k]=dict(attempted=len(group),eligible=len(usable),
             success=sum(x['success'] for x in usable)/len(usable) if usable else None)
     valid=[x['success'] for x in families.values() if x['success'] is not None]
-    result=dict(split=split,attempted=len(reports),eligible=len(eligible),
+    result=dict(split=split,attempted=len(reports),eligible=len(eligible),bank_attempted=bank_attempted,bank_eligible=bank_eligible,generated_tetris_attempted=len(extra),
         macro_success=sum(valid)/len(valid) if valid else None,families=families,reports=reports)
     atomic_json(folder,result)
     return result['macro_success']
