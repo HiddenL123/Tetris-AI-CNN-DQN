@@ -143,7 +143,7 @@ def record(db, first, second, profile, seed, outcome, details=None):
     return True
 
 
-def fit(db, prior_sd=600.):
+def fit(db, prior_sd=600., *, anchor=ANCHOR):
     """Penalized logistic likelihood; caps/draws omitted from rating.
     Hessian errors are model-based, not independent-seed confidence intervals.
     Unconnected competitors receive no rating.
@@ -168,17 +168,18 @@ def fit(db, prior_sd=600.):
             pair[int(winner != key[0])] += 1
         else:
             for i in (a,b): counts[i]['caps' if o=='capped' else 'draws'] += 1
-    connected={ANCHOR}; pending=[ANCHOR]
+    if anchor not in edges:raise ValueError('Unknown rating anchor')
+    connected={anchor}; pending=[anchor]
     while pending:
         for other in edges[pending.pop()] - connected:
             connected.add(other); pending.append(other)
-    free=sorted(connected-{ANCHOR}); index={i:j for j,i in enumerate(free)}
+    free=sorted(connected-{anchor}); index={i:j for j,i in enumerate(free)}
     rows=[]; wins=[]; totals=[]
     for (a,b),(w,l) in pairs.items():
         if a not in connected: continue
         x=np.zeros(len(free))
-        if a != ANCHOR: x[index[a]]=1.
-        if b != ANCHOR: x[index[b]]=-1.
+        if a != anchor: x[index[a]]=1.
+        if b != anchor: x[index[b]]=-1.
         rows.append(x); wins.append(w); totals.append(w+l)
     theta=np.zeros(len(free)); ridge=(SCALE/prior_sd)**2
     if free:
@@ -221,7 +222,7 @@ def fit(db, prior_sd=600.):
     output=[]
     for r in competitors:
         i=r['id']; c=counts[i]; j=index.get(i)
-        elo=1000. if i==ANCHOR else (1000.+SCALE*float(theta[j]) if j is not None else None)
-        error=0. if i==ANCHOR else (float(se[j]) if j is not None else None)
+        elo=1000. if i==anchor else (1000.+SCALE*float(theta[j]) if j is not None else None)
+        error=0. if i==anchor else (float(se[j]) if j is not None else None)
         output.append(dict(**r,**c,elo=elo,rating_se=error,decided=c['wins']+c['losses']))
     return sorted(output,key=lambda r:(r['elo'] is None,-(r['elo'] or 0),r['name']))
