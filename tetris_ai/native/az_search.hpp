@@ -18,7 +18,7 @@ struct Edge {
 };
 struct Node {
     State s;int mask=0;
-    bool ready=false;
+    bool ready=false,retained_eval=false;
     double value=0.;
     int visits=0,virtuals=0;
     std::vector<Action> actions;
@@ -79,7 +79,11 @@ struct Search {
         depth(d),simulations(sims),batch(b),cpuct(cp),k(wk),alpha(wa){}
     Node* intern(State s,int mask,const std::string& id){
         auto it=session.nodes.find(id);
-        if(it!=session.nodes.end()){++report.graph_hits;return it->second.get();}
+        if(it!=session.nodes.end()){
+            ++report.graph_hits;
+            if(it->second->retained_eval){++report.reused;it->second->retained_eval=false;}
+            return it->second.get();
+        }
         auto p=std::make_unique<Node>(std::move(s),mask);auto* n=p.get();
         session.nodes.emplace(id,std::move(p));return n;
     }
@@ -190,7 +194,7 @@ struct Search {
             if(bytes+cost>16u*1024u*1024u)continue;
             bytes+=cost;
             for(auto& e:n.edges)for(auto& child:e.outcomes)queue.push_back(child);
-            n.edges.clear();n.edges.resize(n.actions.size());n.visits=n.virtuals=0;
+            n.edges.clear();n.edges.resize(n.actions.size());n.visits=n.virtuals=0;n.retained_eval=true;
             keep.emplace(id,std::move(it->second));session.nodes.erase(it);
         }
         session.roots.clear();for(auto& id:selected)if(keep.count(id))session.roots.push_back(id);
@@ -199,12 +203,12 @@ struct Search {
     void run(State s,int mask,const std::vector<Action>& actions,double noise,double noise_alpha,double temperature,I* visits,double* priors){
         auto id=key(s,mask,c);
         bool match=std::find(session.roots.begin(),session.roots.end(),id)!=session.roots.end();
-        if(!match)session.nodes.clear();else{report.reroot_match=1;report.reused=static_cast<int>(session.nodes.size());}
+        if(!match)session.nodes.clear();else{report.reroot_match=1;}
         root=intern(std::move(s),mask,id);
         if(root->ready){
             bool same=root->actions.size()==actions.size();
             if(same)for(size_t i=0;i<actions.size();++i)if(!same_action(root->actions[i],actions[i])){same=false;break;}
-            if(!same){root->ready=false;root->edges.clear();root->prior.clear();root->order.clear();}
+            if(!same){root->ready=false;root->edges.clear();root->prior.clear();root->order.clear();if(report.reused)--report.reused;}
         }
         root->actions=actions;evaluate({root});
         if(root->prior.empty())throw std::runtime_error("V2 root has no policy");
@@ -274,5 +278,5 @@ EXPORT int tetris_az_search(void* handle,const fullsearch::Config* c,const uint1
                                 depth,sims,batch,cpuct,k,alpha);
         search.run(std::move(s),mask,a,noise,noise_alpha,temperature,visits,priors);
         return 0;
-    }catch(...){static_cast<azsearch::Session*>(handle)->nodes.clear();static_cast<azsearch::Session*>(handle)->roots.clear();return -2;}
+    }catch(...){if(handle){static_cast<azsearch::Session*>(handle)->nodes.clear();static_cast<azsearch::Session*>(handle)->roots.clear();}return -2;}
 }

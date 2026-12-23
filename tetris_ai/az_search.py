@@ -62,8 +62,9 @@ def choose(board,tracker,model,session,*,moves=None,seed=0,depth=7,simulations=6
     """
     if (not supports(board) or board.observation_version!=4 or model.observation_version!=4
             or board.recovery_weight!=model.recovery_weight or model.training
-            or board.game_over or tracker.queue!=list(board.queue)):
-        raise ValueError('V2 search requires live standard v4 board, matching eval model and public tracker')
+            or board.game_over or tracker.queue!=list(board.queue)
+            or not set(tracker.remaining)<=set(range(7)) or board.garbage_queue):
+        raise ValueError('V2 search requires live standard v4 board, empty legacy garbage queue, matching eval model and public tracker')
     started=time.perf_counter()
     moves=legal_moves(board) if moves is None else list(moves)
     if not moves:raise ValueError('No legal placements')

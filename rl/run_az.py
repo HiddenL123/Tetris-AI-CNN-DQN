@@ -246,6 +246,13 @@ def train(a):
         else:
             export(a.output/f'model_iter{completed:04d}.pth',model,ident|{'iteration':completed})
         if completed>a.iterations:raise ValueError('Requested total iterations below saved iteration')
+        baseline_path=a.output/'baseline_validation.json'
+        if completed==0 and a.eval_games and not baseline_path.exists():
+            model.eval();baseline=[]
+            for j in range(a.eval_games):
+                _,g=game(a,model,a.seed+10000000+j,PROFILES_LIST[j%3],search=False)
+                baseline.append(g)
+            atomic_json(baseline_path,dict(games=baseline,summary=summary(baseline)))
         for i in range(completed+1,a.iterations+1):
             model.eval()
             stage=stage_at(stages,i);folder=a.output/f'iteration_{i:04d}';folder.mkdir(exist_ok=True)
@@ -256,6 +263,9 @@ def train(a):
                 if json.loads(protocol.read_text())!=round_id:raise ValueError('Iteration protocol changed')
             else:atomic_json(protocol,round_id)
             manifest=[];collected=[]
+            manifest_path=folder/'manifest.json'
+            previous_manifest=json.loads(manifest_path.read_text()) if manifest_path.exists() else None
+            previous_hashes={x['file']:x['sha256'] for x in previous_manifest} if previous_manifest is not None else {}
             for episode in range(a.games):
                 seed=a.seed+i*10000+episode;rr=random.Random(seed)
                 selfplay=rr.random()>=stage['heuristic_fraction']
@@ -264,6 +274,8 @@ def train(a):
                 expected=dict(iteration=i,episode=episode,seed=seed,teacher_sha256=policy_hash,
                               selfplay=selfplay,profile=profile)
                 shard=folder/f'game_{episode:05d}.npz'
+                if previous_manifest is not None and (not shard.exists() or previous_hashes.get(shard.name)!=digest(shard)):
+                    raise ValueError('Completed collection shard changed')
                 if not shard.exists():
                     rows,g=game(a,model,seed,profile,selfplay=selfplay,recovery=stage['recovery_fraction'],
                                 explore=True,search=True,opponent_style=style)
@@ -272,7 +284,8 @@ def train(a):
                 collected.append(g);manifest.append(dict(file=shard.name,sha256=digest(shard),positions=len(examples)))
                 del examples
                 print('COLLECT',i,episode+1,'/',a.games,json.dumps(g),flush=True)
-            atomic_json(folder/'manifest.json',manifest)
+            if previous_manifest is not None and previous_manifest!=manifest:raise ValueError('Completed collection manifest changed')
+            atomic_json(manifest_path,manifest)
             replay=[]
             for old in range(max(1,i-a.replay_iterations+1),i+1):
                 other=a.output/f'iteration_{old:04d}'
