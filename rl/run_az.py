@@ -224,8 +224,11 @@ def train(a):
         'cpuct','widen_k','widen_alpha','noise','noise_alpha','temperature','explore_pieces',
         'updates','train_batch','lr','value_weight','replay_iterations','eval_games')}
     ident.update(source_sha256=source_hash,architecture=model.architecture,canonicalize=model.canonicalize,
-                 stages=stages,engine=native_config(),reward='discounted actual base return, gamma .99')
+                 stages=stages,engine=native_config(),reward='discounted actual base return, gamma .99',
+                 gate_games=a.gate_games,gate_tolerance=a.gate_tolerance,anchor_fraction=a.anchor_fraction)
+    if a.anchor_fraction:ident['anchor_manifest_sha256']=digest(a.anchor_bank/'manifest.json')
     optimizer=torch.optim.Adam(model.parameters(),lr=a.lr)
+    champion=0
     rng=random.Random(a.seed+345);history=[];completed=0
     if not a.resume:a.output.mkdir(parents=True,exist_ok=False)
     with writer_lock(a.output/'writer.lock'):
@@ -234,14 +237,14 @@ def train(a):
             if json.loads(path.read_text())!=ident:raise ValueError('Resume protocol changed')
             ck=torch.load(state,map_location='cpu',weights_only=True)
             if ck['identity']!=ident:raise ValueError('Checkpoint identity mismatch')
-            completed=ck['iteration'];history=ck['history']
+            completed=ck['iteration'];history=ck['history'];champion=ck['champion']
             model.load_state_dict(ck['model']);optimizer.load_state_dict(ck['optimizer'])
             rng.setstate(ck['rng']);torch.set_rng_state(ck['torch_rng'])
             if a.device=='cuda':torch.cuda.set_rng_state_all(ck['cuda_rng'])
         else:
             atomic_json(path,ident)
         def checkpoint(i):
-            atomic_torch(state,dict(identity=ident,iteration=i,history=history,model=model.state_dict(),
+            atomic_torch(state,dict(identity=ident,iteration=i,champion=champion,history=history,model=model.state_dict(),
                 optimizer=optimizer.state_dict(),rng=rng.getstate(),torch_rng=torch.get_rng_state(),
                 cuda_rng=torch.cuda.get_rng_state_all() if a.device=='cuda' else None))
             atomic_json(a.output/'history.json',history)
@@ -260,7 +263,7 @@ def train(a):
         for i in range(completed+1,a.iterations+1):
             model.eval()
             stage=stage_at(stages,i);folder=a.output/f'iteration_{i:04d}';folder.mkdir(exist_ok=True)
-            policy_hash=digest(a.output/f'model_iter{i-1:04d}.pth')
+            policy_hash=digest(a.output/f'model_iter{champion:04d}.pth')
             round_id=dict(iteration=i,teacher_sha256=policy_hash,stage=stage)
             protocol=folder/'protocol.json'
             if protocol.exists():
@@ -282,7 +285,7 @@ def train(a):
                     raise ValueError('Completed collection shard changed')
                 if not shard.exists():
                     rows,g=game(a,model,seed,profile,selfplay=selfplay,recovery=stage['recovery_fraction'],
-                                explore=True,search=True,opponent_style=style)
+                                explore=bool(a.noise or a.temperature),record=True,search=True,opponent_style=style)
                     write_game(shard,rows,expected|g);del rows
                 examples,g=read_game(shard,model.canonicalize,expected)
                 collected.append(g);manifest.append(dict(file=shard.name,sha256=digest(shard),positions=len(examples)))
@@ -300,10 +303,32 @@ def train(a):
                     if len(rows)!=item['positions']:raise ValueError('Replay count changed')
                     replay.extend(rows)
             if not replay:raise ValueError('Empty replay')
+            anchors=[]
+            if a.anchor_fraction:
+                from curriculum.distillation.run_mcts_distill import load_bank
+                from curriculum.distillation.run_dynamic_policy import prepare
+                _,bank=load_bank(a.anchor_bank)
+                cfg=argparse.Namespace(q_temperature=.15,search_temperature=.15,search_weight=.75)
+                anchors=[(e[0],e[1]) for e in prepare(bank['train'],model,cfg)]
+                del bank
+                if not anchors:raise ValueError('Empty anchor bank')
+            import copy
+            old_model=copy.deepcopy(model.state_dict())
+            old_optimizer=copy.deepcopy(optimizer.state_dict())
             model.train();losses=np.zeros(3)
             for update in range(1,a.updates+1):
                 optimizer.zero_grad(set_to_none=True)
-                loss,pol,val=objective(model,rng.choices(replay,k=a.train_batch),a.device,a.value_weight)
+                n_anchor=min(a.train_batch-1,round(a.train_batch*a.anchor_fraction))
+                loss,pol,val=objective(model,rng.choices(replay,k=a.train_batch-n_anchor),a.device,a.value_weight)
+                if n_anchor:
+                    batch=rng.choices(anchors,k=n_anchor)
+                    inputs,lengths=pack_batch([r[0] for r in batch],a.device)
+                    logits,_=model(*inputs)
+                    anchor=torch.stack([-(torch.as_tensor(r[1],device=a.device)*F.log_softmax(l,0)).sum()
+                        for r,l in zip(batch,logits.split(lengths))]).mean()
+                    w=n_anchor/a.train_batch
+                    pol=(1-w)*pol+w*anchor
+                    loss=pol+(1-w)*a.value_weight*val
                 if not torch.isfinite(loss):raise FloatingPointError('Nonfinite V2 loss')
                 loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.)
                 optimizer.step();losses+=np.asarray([float(x.detach()) for x in (loss,pol,val)])
@@ -319,6 +344,32 @@ def train(a):
                 losses=dict(zip(('total','policy','value'),(losses/a.updates).tolist())),
                 greedy_validation=summary(evaluation) if evaluation else None)
             atomic_json(folder/'collection.json',collected);atomic_json(folder/'validation.json',evaluation)
+            if a.gate_games:
+                candidate=[];reference=[]
+                baseline=load_model(a.output/f'model_iter{champion:04d}.pth',a.device)
+                for j in range(a.gate_games):
+                    seed=a.seed+20000000+j
+                    profile=PROFILES_LIST[j%3]
+                    style=('balanced','aggressive','defensive')[(j//3)%3]
+                    _,g=game(a,baseline,seed,profile,search=False,opponent_style=style)
+                    reference.append(g)
+                    _,g=game(a,model,seed,profile,search=False,opponent_style=style)
+                    candidate.append(g)
+                ref,cand=summary(reference),summary(candidate)
+                score=lambda x:(x['wins']-x['losses'])/x['games']
+                passed=(score(cand)>=score(ref) and
+                    cand['generated_app']>=ref['generated_app']*(1-a.gate_tolerance) and
+                    cand['mean_peak_holes']<=ref['mean_peak_holes']*(1+a.gate_tolerance)+1 and
+                    (score(cand)>score(ref) or cand['generated_app']>ref['generated_app']))
+                export(folder/'candidate.pth',model,ident|{'iteration':i,'gate_passed':passed})
+                atomic_json(folder/'gate.json',dict(passed=passed,reference=reference,candidate=candidate))
+                rec['gate']=dict(passed=passed,reference=ref,candidate=cand)
+                del baseline
+                if passed:champion=i
+                else:
+                    model.load_state_dict(old_model);optimizer.load_state_dict(old_optimizer)
+            else:champion=i
+            rec['champion_iteration']=champion
             history.append(rec);checkpoint(i)
             print('ITERATION',json.dumps(rec),flush=True)
 
@@ -354,7 +405,7 @@ def evaluate(a):
 def main():
     p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
     t=sub.add_parser('train');t.add_argument('--source',type=Path,default=SOURCE)
-    t.add_argument('--iterations',type=int,default=3);t.add_argument('--updates',type=int,default=250)
+    t.add_argument('--iterations',type=int,default=3);t.add_argument('--updates',type=int,default=50)
     t.add_argument('--train-batch',type=int,default=32);t.add_argument('--lr',type=float,default=1e-6)
     t.add_argument('--value-weight',type=float,default=.5);t.add_argument('--replay-iterations',type=int,default=3)
     t.add_argument('--eval-games',type=int,default=3);t.add_argument('--noise',type=float,default=.25)
@@ -362,6 +413,10 @@ def main():
     t.add_argument('--explore-pieces',type=int,default=25);t.add_argument('--recovery-fraction',type=float,default=0.)
     t.add_argument('--heuristic-fraction',type=float,default=0.);t.add_argument('--curriculum',type=Path)
     t.add_argument('--resume',action='store_true')
+    t.add_argument('--gate-games',type=int,default=12)
+    t.add_argument('--gate-tolerance',type=float,default=.1)
+    t.add_argument('--anchor-fraction',type=float,default=0.)
+    t.add_argument('--anchor-bank',type=Path,default=Path('logs/mcts-distill-v14-bank'))
     e=sub.add_parser('evaluate');e.add_argument('--model',type=Path,required=True)
     e.add_argument('--mode',choices=('greedy','search','explore'),default='search')
     e.add_argument('--opponent-model',type=Path);e.add_argument('--opponent',choices=('balanced','aggressive','defensive'),default='balanced')
@@ -381,7 +436,7 @@ def main():
         or not math.isfinite(a.widen_k) or a.widen_k<1 or not 0<=a.widen_alpha<=1):
         p.error('Invalid search budget')
     if a.command=='train' and (min(a.iterations,a.updates,a.train_batch,a.replay_iterations)<1
-            or a.eval_games<0 or not 0<a.lr<=1e-3 or not math.isfinite(a.value_weight) or a.value_weight<=0
+            or a.eval_games<0 or a.gate_games<0 or not 0<=a.gate_tolerance<1 or not 0<=a.anchor_fraction<1 or not 0<a.lr<=1e-3 or not math.isfinite(a.value_weight) or a.value_weight<=0
             or not 0<=a.noise<=1 or not math.isfinite(a.noise_alpha) or a.noise_alpha<=0
             or not math.isfinite(a.temperature) or a.temperature<0 or a.explore_pieces<0):
         p.error('Invalid training configuration')
