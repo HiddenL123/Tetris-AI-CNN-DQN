@@ -70,7 +70,10 @@ def identity(x):
 def main():
     p=argparse.ArgumentParser(description=__doc__);policy_args(p)
     p.add_argument('--output',required=True,type=Path)
-    p.add_argument('--bot-command',required=True,help='JSON argv array, shell disabled')
+    bot=p.add_mutually_exclusive_group(required=True)
+    bot.add_argument('--bot-command',help='JSON argv array, shell disabled')
+    bot.add_argument('--bot-exe',type=Path,help='Executable path for engines requiring no arguments')
+    p.add_argument('--ladder',type=Path,help='Optional shared TBP-only match database')
     p.add_argument('--bot-cwd',type=Path)
     p.add_argument('--think-ms',type=float,default=100.)
     p.add_argument('--timeout',type=float,default=30.)
@@ -80,7 +83,7 @@ def main():
     p.add_argument('--pps',type=float,default=1.)
     p.add_argument('--profiles',nargs='+',choices=list(PROFILES),default=['balanced'])
     a=p.parse_args()
-    argv=json.loads(a.bot_command)
+    argv=json.loads(a.bot_command) if a.bot_command else [str(a.bot_exe.resolve())]
     if not isinstance(argv,list) or not argv or not all(isinstance(x,str) for x in argv):p.error('Expected JSON argv list')
     if min(a.episodes,a.cap,a.threads,a.pps,a.timeout)<=0 or a.think_ms<0:p.error('Invalid budgets')
     a.output.mkdir(parents=True,exist_ok=False)
@@ -101,17 +104,21 @@ def main():
             local_id=identity(dict(model=protocol['model_sha256'],champion=protocol['champion_sha256'],policy=a.policy,
                 config={k:cfg[k] for k in ('depth','simulations','batch_leaves','dqn_rounds','root_width','scenarios','dqn_time_ms','guide_weight','guide_temperature')}))
             bot_id=identity(dict(argv=argv,info=proc.info,sha256=protocol['external_executable_sha256'],think_ms=a.think_ms))
-            with closing(rating.connect(a.output/'ladder.sqlite3')) as db:
+            ladder=a.ladder or a.output/'ladder.sqlite3'
+            ladder_protocol='tbp-equal-pps-v1:'+identity(dict(cap=a.cap,pps=a.pps,context='mvp-masked'))
+            with closing(rating.connect(ladder,protocol=ladder_protocol)) as db:
                 with db:
-                    db.execute("UPDATE metadata SET value=? WHERE key='protocol'",('tbp-equal-pps-v1',))
                     for id,name,kind,path in ((local_id,a.policy+'-'+local_id[:8],'native',a.model),
                         (bot_id,proc.info.get('name','TBP')+'-'+bot_id[:8],'tbp',json.dumps(argv))):
-                        db.execute("INSERT INTO competitors(id,name,kind,path) VALUES(?,?,?,?)",(id,name,kind,path))
+                        db.execute("INSERT OR IGNORE INTO competitors(id,name,kind,path) VALUES(?,?,?,?)",(id,name,kind,path))
+                atomic_json(a.output/'competitors.json',dict(local=local_id,external=bot_id,ladder=str(ladder.resolve()),protocol=ladder_protocol))
                 for profile in a.profiles:
                     for seed in range(a.seed,a.seed+a.episodes):
                         for seat in (0,1):
-                            g=game(a,local,client,seed,profile,seat);games.append(g)
                             first,second=(local_id,bot_id) if seat==0 else (bot_id,local_id)
+                            prior=db.execute('SELECT details FROM games WHERE first=? AND second=? AND profile=? AND seed=?',(first,second,profile,seed)).fetchone()
+                            g=json.loads(prior[0]) if prior else game(a,local,client,seed,profile,seat)
+                            games.append(g)
                             rating.record(db,first,second,profile,seed,g['local' if seat==0 else 'external']['outcome'],g)
                             stats=dict(local=summary([x['local'] for x in games]),external=summary([x['external'] for x in games]),
                                 resets=sum(x['external']['resets'] for x in games),
