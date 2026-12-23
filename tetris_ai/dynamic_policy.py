@@ -322,4 +322,7 @@ def load_model(path,device='cpu'):
     source.recovery_weight=ck['recovery_weight']
     model=classes[ck['architecture']](source,ck['canonicalize'])
     model.load_state_dict(ck['state_dict'],strict=True)
+    model.value_target_mode=ck.get('provenance',{}).get('value_target_mode','base')
+    from .az_value import MODES
+    if model.value_target_mode not in MODES:raise ValueError('Unknown V2 value target mode')
     return model.to(device).eval()
