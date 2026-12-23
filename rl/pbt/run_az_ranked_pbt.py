@@ -22,6 +22,7 @@ from evaluation.evaluate_az_panel import panel,roster,search_args
 from rl.run_az import write_game,read_game,summary,objective
 from tetris_ai.az_population import RATES,load_entry,match,rank_key,choose_donors,replay_mix,offense_groups
 from tetris_ai.az_replay import write_policy,load_policy_replay
+from tetris_ai.az_value import MODES,shaped_target
 from tetris_ai.collection_io import writer_lock
 from tetris_ai.dynamic_policy import save_model,pack_batch
 from tetris_ai.rating import digest
@@ -51,13 +52,14 @@ def sample_battle(rng,pools,n,offense,recovery):
         result.extend(rng.choices(pool,k=count))
     return result,fallback
 
-def read_replay(records,canonicalize):
+def read_replay(records,canonicalize,recovery_weight=0.,value_target_mode='base'):
     pools={k:[] for k in ('normal','offense','recovery')}
     for item in records:
         path=Path(item['path'])
         if digest(path)!=item['sha256']:raise ValueError('Changed replay shard '+str(path))
         rows,_=read_game(path,canonicalize)
         if len(rows)!=item['positions']:raise ValueError('Replay length mismatch')
+        if value_target_mode!='base':rows=[(enc,p,shaped_target(z,enc[0],recovery_weight,value_target_mode)) for enc,p,z in rows]
         pools[item['category']].extend(rows)
     return pools
 
@@ -138,7 +140,7 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
             if not selfplay:del other
         replay.append(batch_records)
         replay=replay[-a.replay_iterations:]
-        pools=read_replay([r for chunk in replay for r in chunk],model.canonicalize)
+        pools=read_replay([r for chunk in replay for r in chunk],model.canonicalize,model.recovery_weight,a.value_target_mode)
         nb,na,nt=replay_mix(a.train_batch,a.anchor_fraction,fraction if tactical_rows else 0.)
         returns=np.asarray([r[2] for v in pools.values() for r in v],dtype=np.float64)
         if not len(returns):raise RuntimeError('No positions in battle replay')
@@ -162,7 +164,8 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
         del pools
     model.eval()
     path=folder/'model.pth'
-    save_model(path,model,dict(round=round_no,slot=slot,rate=old['rate'],parent=old['entry']['sha256'],
+    model.value_target_mode=a.value_target_mode
+    save_model(path,model,dict(round=round_no,slot=slot,rate=old['rate'],parent=old['entry']['sha256'],value_target_mode=a.value_target_mode,
         teacher=teacher_entry['sha256'],lineage_updates=old['lineage_updates']+updates))
     e=entry(path,f'round{round_no:03d}_slot{slot}')
     state=folder/'optimizer.pt'
@@ -326,6 +329,7 @@ def main():
     p.add_argument('--collections',type=int,default=5);p.add_argument('--games',type=int,default=6)
     p.add_argument('--updates',type=int,default=50);p.add_argument('--train-batch',type=int,default=32)
     p.add_argument('--replay-iterations',type=int,default=10);p.add_argument('--value-weight',type=float,default=.5)
+    p.add_argument('--value-target-mode',choices=MODES,default='base')
     p.add_argument('--anchor-fraction',type=float,default=.25)
     p.add_argument('--anchor-bank',type=Path,default=Path('logs/mcts-distill-v14-bank'))
     p.add_argument('--tactical-bank',type=Path);p.add_argument('--tactical-fraction',type=float,default=0.)
