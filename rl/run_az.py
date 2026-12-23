@@ -361,7 +361,9 @@ def train(a):
                     cand['generated_app']>=ref['generated_app']*(1-a.gate_tolerance) and
                     cand['mean_peak_holes']<=ref['mean_peak_holes']*(1+a.gate_tolerance)+1 and
                     (score(cand)>score(ref) or cand['generated_app']>ref['generated_app']))
-                export(folder/'candidate.pth',model,ident|{'iteration':i,'gate_passed':passed})
+                candidate_path=folder/'candidate.pth'
+                if candidate_path.exists():candidate_path.unlink()
+                export(candidate_path,model,ident|{'iteration':i,'gate_passed':passed})
                 atomic_json(folder/'gate.json',dict(passed=passed,reference=reference,candidate=candidate))
                 rec['gate']=dict(passed=passed,reference=ref,candidate=cand)
                 del baseline
@@ -435,6 +437,7 @@ def main():
         or a.simulations>2048 or a.batch_leaves>128 or not math.isfinite(a.cpuct) or a.cpuct<0
         or not math.isfinite(a.widen_k) or a.widen_k<1 or not 0<=a.widen_alpha<=1):
         p.error('Invalid search budget')
+    if not 0<=a.noise<=1 or not math.isfinite(a.noise_alpha) or a.noise_alpha<=0 or not math.isfinite(a.temperature) or a.temperature<0 or a.explore_pieces<0:p.error('Invalid exploration configuration')
     if a.command=='train' and (min(a.iterations,a.updates,a.train_batch,a.replay_iterations)<1
             or a.eval_games<0 or a.gate_games<0 or not 0<=a.gate_tolerance<1 or not 0<=a.anchor_fraction<1 or not 0<a.lr<=1e-3 or not math.isfinite(a.value_weight) or a.value_weight<=0
             or not 0<=a.noise<=1 or not math.isfinite(a.noise_alpha) or a.noise_alpha<=0
