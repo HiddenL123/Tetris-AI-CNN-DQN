@@ -20,7 +20,7 @@ from curriculum.distillation.run_mcts_distill import load_bank
 from curriculum.acquisition.run_az_curriculum import collect,collect_tetris,family_weights,tactical_args
 from evaluation.evaluate_az_panel import panel,roster,search_args
 from rl.run_az import write_game,read_game,summary,objective
-from tetris_ai.az_population import RATES,load_entry,match,rank_key,choose_donors,replay_mix
+from tetris_ai.az_population import RATES,load_entry,match,rank_key,choose_donors,replay_mix,offense_groups
 from tetris_ai.az_replay import write_policy,load_policy_replay
 from tetris_ai.collection_io import writer_lock
 from tetris_ai.dynamic_policy import save_model,pack_batch
@@ -127,13 +127,12 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
                 subset=[r for r in rows if r['seat']==s]
                 if not subset:continue
                 g=details[s]
-                kind='recovery' if recovery else ('offense' if
-                    (g['tsd'] or g['tetris']) and g['generated']/max(1,g['pieces'])>=a.offense_threshold else 'normal')
-                path=folder/f'game_{iteration:03d}_{episode:03d}_{s}.npz'
                 meta=dict(seed=seed,slot=slot,round=round_no,iteration=iteration,teacher_sha256=teacher_entry['sha256'],
-                    opponent=opponent['name'],opponent_category=category,replay_category=kind,**{k:v for k,v in g.items() if k!='seed'})
-                write_game(path,subset,meta)
-                batch_records.append(dict(path=str(path),sha256=digest(path),positions=len(subset),category=kind))
+                    opponent=opponent['name'],opponent_category=category,**{k:v for k,v in g.items() if k!='seed'})
+                for kind,group in offense_groups(subset,bool(recovery),a.offense_threshold,a.offense_window).items():
+                    path=folder/f'game_{iteration:03d}_{episode:03d}_{s}_{kind}.npz'
+                    write_game(path,group,meta|{'replay_category':kind})
+                    batch_records.append(dict(path=str(path),sha256=digest(path),positions=len(group),category=kind))
                 logs.append(meta)
             del rows
             if not selfplay:del other
@@ -330,6 +329,7 @@ def main():
     p.add_argument('--anchor-fraction',type=float,default=.25)
     p.add_argument('--anchor-bank',type=Path,default=Path('logs/mcts-distill-v14-bank'))
     p.add_argument('--tactical-bank',type=Path);p.add_argument('--tactical-fraction',type=float,default=0.)
+    p.add_argument('--offense-window',type=int,default=7)
     p.add_argument('--offense-fraction',type=float,default=.2);p.add_argument('--offense-threshold',type=float,default=.25)
     p.add_argument('--recovery-fraction',type=float,default=.15);p.add_argument('--recovery-probability',type=float,default=.1)
     p.add_argument('--historical-az',type=Path,nargs='*',default=[])
@@ -349,7 +349,7 @@ def main():
     p.add_argument('--confirm-seed',type=int,default=12400000)
     p.add_argument('--heuristics-only',action='store_true');p.add_argument('--resume',action='store_true')
     a=p.parse_args()
-    if min(a.rounds,a.screen_rounds,a.collections,a.games,a.updates,a.train_batch,a.replay_iterations,
+    if min(a.offense_window,a.rounds,a.screen_rounds,a.collections,a.games,a.updates,a.train_batch,a.replay_iterations,
         a.eval_episodes,a.confirm_episodes,a.cap,a.eval_cap,a.confirm_cap,a.threads)<1:p.error('Positive budgets required')
     if a.collections>=100 or a.games>=100:p.error('Collection budgets exceed unique seed allocation')
     if not (0<=a.offense_fraction<=1 and 0<=a.recovery_fraction<=1 and a.offense_fraction+a.recovery_fraction<=1
