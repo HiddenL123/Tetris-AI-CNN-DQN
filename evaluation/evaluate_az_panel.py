@@ -44,6 +44,7 @@ def search_args(p):
     p.add_argument('--noise-alpha',type=float,default=.15)
     p.add_argument('--temperature',type=float,default=1.)
     p.add_argument('--explore-pieces',type=int,default=10)
+    p.add_argument('--blind-cnn',action='store_true',help='Mask legacy opponent summaries for diagnostic comparisons')
     p.add_argument('--value-mode',choices=('network','heuristic','zero'),default='network')
     p.add_argument('--value-scale',type=float,default=1.)
     p.add_argument('--value-bias',type=float,default=0.)
