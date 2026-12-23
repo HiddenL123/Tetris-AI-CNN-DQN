@@ -59,12 +59,13 @@ def stage_at(stages,i):
 
 
 def game(a,model,seed,profile,*,selfplay=False,recovery=0.,explore=False,search=True,
-         opponent_model=None,opponent_style='balanced'):
+         opponent_model=None,opponent_style='balanced',record=None):
     """Two seats, with a separate public bag tracker and native session per seat.
 
     Equal-speed self-play uses BattleMatch's existing alternating scheduling.
     Record real base reward, not hypothetical search reward, for each lock.
     """
+    if record is None:record=explore
     rr=random.Random(seed+481723)
     env=BattleMatch(profile,opponent_style,seed=seed,max_pieces=a.cap,player_pps=1.,
                     recovery_weight=model.recovery_weight,recovery_probability=recovery,
@@ -74,7 +75,7 @@ def game(a,model,seed,profile,*,selfplay=False,recovery=0.,explore=False,search=
     elif opponent_model is not None:env.set_opponent_model(opponent_model)
     boards=(env.player,env.enemy)
     trackers=[PublicBagTracker(b.current_piece,b.queue) for b in boards]
-    trajectories=[[],[]];reports=[];offense=[dict(tsd=0,tetris=0),dict(tsd=0,tetris=0)]
+    trajectories=[[],[]];turns=[0,0];reports=[];offense=[dict(tsd=0,tetris=0),dict(tsd=0,tetris=0)]
     def pick(seat,session):
         b=boards[seat];tracker=trackers[seat]
         moves=legal_moves(b)
@@ -84,7 +85,7 @@ def game(a,model,seed,profile,*,selfplay=False,recovery=0.,explore=False,search=
                 depth=a.depth,simulations=a.simulations,batch=a.batch_leaves,cpuct=a.cpuct,
                 widen_k=a.widen_k,widen_alpha=a.widen_alpha,
                 noise=a.noise if explore else 0.,noise_alpha=a.noise_alpha,
-                temperature=a.temperature if explore and len(trajectories[seat])<a.explore_pieces else 0.)
+                temperature=a.temperature if explore and turns[seat]<a.explore_pieces else 0.)
             reports.append(info)
         else:
             tick=time.perf_counter();p,v=model.evaluate(b,tracker,moves)
@@ -92,10 +93,11 @@ def game(a,model,seed,profile,*,selfplay=False,recovery=0.,explore=False,search=
             reports.append(dict(elapsed_ms=1000*(time.perf_counter()-tick),expanded=1,
                                 batches=1,legal=len(moves),visited_actions=1,baseline=index,selected=index))
         action,seq=moves[index]
-        if explore:
+        if record:
             trajectories[seat].append(dict(board=np.asarray(b.board,np.uint8).copy(),
                 state=public_state(b,tracker),actions=[k for k,_ in moves],visits=visits.copy(),
                 chosen=index,reward=0.))
+        turns[seat]+=1
         return action,seq,1+int(action[2] and b.held_piece==-1)
 
     with Session() as player_session, Session() as enemy_session, torch.inference_mode():
@@ -122,11 +124,11 @@ def game(a,model,seed,profile,*,selfplay=False,recovery=0.,explore=False,search=
                 b=boards[seat]
                 offense[seat]['tsd']+=int(b.last_spin=='T Full' and b.last_lines==2)
                 offense[seat]['tetris']+=int(b.last_lines==4)
-                if explore:trajectories[seat][-1]['reward']=min(1.,.05*b.last_sent+.025*b.last_cancelled)
+                if record:trajectories[seat][-1]['reward']=min(1.,.05*b.last_sent+.025*b.last_cancelled)
             if not env.outcome:
                 trackers[0].advance(env.player.queue,draws)
                 if selfplay and enemy_draws:trackers[1].advance(env.enemy.queue,enemy_draws[0])
-    if explore:
+    if record:
         bonus={'win':10.,'loss':-10.}.get(env.outcome,0.)
         for seat,rows in enumerate(trajectories):
             if not rows:continue
@@ -141,6 +143,8 @@ def game(a,model,seed,profile,*,selfplay=False,recovery=0.,explore=False,search=
     for k in ('elapsed_ms','inference_ms','expanded','batches','legal','visited_actions',
               'graph_hits','chance_samples','chance_outcomes','reroot_match','reused','retained'):
         stats['mean_'+k]=float(np.mean([r.get(k,0) for r in reports])) if reports else 0.
+    stats['mean_root_value']=float(np.mean([r['root_value'] for r in reports if 'root_value' in r])) if search and reports else None
+    stats['mean_chosen_prior']=float(np.mean([r['chosen_prior'] for r in reports if 'chosen_prior' in r])) if search and reports else None
     stats['search_changed_fraction']=float(np.mean([r['selected']!=r['baseline'] for r in reports])) if reports else 0.
     return trajectories[0]+trajectories[1],stats
 
@@ -331,7 +335,7 @@ def evaluate(a):
     games=[]
     for j in range(a.games):
         profile=PROFILES_LIST[j%3] if a.profile=='mixed' else a.profile
-        _,g=game(a,model,a.seed+j,profile,search=a.mode=='search',opponent_model=other,
+        _,g=game(a,model,a.seed+j,profile,search=a.mode!='greedy',explore=a.mode=='explore',record=False,opponent_model=other,
                  opponent_style=a.opponent)
         games.append(g);atomic_json(a.output/'games.json',games)
         print('EVAL',json.dumps(g),flush=True)
@@ -341,7 +345,9 @@ def evaluate(a):
         games=a.games,cap=a.cap,profile=a.profile,opponent=a.opponent,
         opponent_sha256=None if a.opponent_model is None else digest(a.opponent_model),
         depth=a.depth,simulations=a.simulations,batch_leaves=a.batch_leaves,cpuct=a.cpuct,
-        widen_k=a.widen_k,widen_alpha=a.widen_alpha,engine=native_config()))
+        widen_k=a.widen_k,widen_alpha=a.widen_alpha,noise=a.noise if a.mode=='explore' else 0.,
+        noise_alpha=a.noise_alpha,temperature=a.temperature if a.mode=='explore' else 0.,
+        explore_pieces=a.explore_pieces if a.mode=='explore' else 0,engine=native_config()))
     print('SUMMARY',json.dumps(result),flush=True)
 
 
@@ -357,10 +363,11 @@ def main():
     t.add_argument('--heuristic-fraction',type=float,default=0.);t.add_argument('--curriculum',type=Path)
     t.add_argument('--resume',action='store_true')
     e=sub.add_parser('evaluate');e.add_argument('--model',type=Path,required=True)
-    e.add_argument('--mode',choices=('greedy','search'),default='search')
+    e.add_argument('--mode',choices=('greedy','search','explore'),default='search')
     e.add_argument('--opponent-model',type=Path);e.add_argument('--opponent',choices=('balanced','aggressive','defensive'),default='balanced')
     e.add_argument('--profile',choices=('mixed',*PROFILES_LIST),default='mixed')
-    e.set_defaults(noise=0.,noise_alpha=.15,temperature=0.,explore_pieces=0)
+    e.add_argument('--noise',type=float,default=.25);e.add_argument('--noise-alpha',type=float,default=.15)
+    e.add_argument('--temperature',type=float,default=1.);e.add_argument('--explore-pieces',type=int,default=25)
     for q in (t,e):
         q.add_argument('--output',type=Path,required=True);q.add_argument('--device',choices=('cpu','cuda'),default='cuda')
         q.add_argument('--threads',type=int,default=1);q.add_argument('--seed',type=int,default=9862200 if q is t else 9962200)
