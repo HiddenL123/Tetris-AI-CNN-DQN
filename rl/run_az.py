@@ -220,6 +220,7 @@ def summary(games):
 def train(a):
     engine();stages=stage_schedule(a)
     source_hash=digest(a.source);model=load_model(a.source,a.device)
+    if getattr(model,'value_target_mode','base')!='base':raise ValueError('Use V2.1 PBT to train a DQN-shaped value checkpoint')
     ident={k:getattr(a,k) for k in ('seed','device','threads','games','cap','depth','simulations','batch_leaves',
         'cpuct','widen_k','widen_alpha','noise','noise_alpha','temperature','explore_pieces',
         'updates','train_batch','lr','value_weight','replay_iterations','eval_games')}
