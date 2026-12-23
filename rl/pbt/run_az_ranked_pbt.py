@@ -7,7 +7,6 @@ outside the new output directory. Local execution only.
 import argparse
 import copy
 import json
-import math
 import random
 from pathlib import Path
 
@@ -24,7 +23,7 @@ from rl.run_az import write_game,read_game,summary,objective
 from tetris_ai.az_population import RATES,load_entry,match,rank_key,choose_donors,replay_mix
 from tetris_ai.az_replay import write_policy,load_policy_replay
 from tetris_ai.collection_io import writer_lock
-from tetris_ai.dynamic_policy import load_model,save_model,pack_batch
+from tetris_ai.dynamic_policy import save_model,pack_batch
 from tetris_ai.rating import digest
 from tetris_ai.rules import PROFILES
 
@@ -76,9 +75,6 @@ def attempt_directory(root,round_no):
         if not p.exists():p.mkdir();return p
         n+=1
 
-def cpu_state(model):
-    return {k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
-
 def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,history,cnn,anchors,tactical,folder,round_no,phase):
     folder.mkdir()
     model=load_entry(old['entry'],a.device)
@@ -101,9 +97,9 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
     fraction=(a.recovery_tactical_fraction if phase=='recovery' else a.tactical_fraction)
     if tactical is not None and fraction and (phase!='recovery' or a.recovery_refresh):
         tm=teacher if tactical_teacher_entry['sha256']==teacher_entry['sha256'] else load_entry(tactical_teacher_entry,a.device)
-        root_seed=a.seed+round_no*1000000+slot*10000+9000
+        root_seed=a.seed+100000000+round_no*1000000+slot*10000
         new,tactical_reports=collect(a,tm,tactical,'train',root_seed,a.tactical_roots,weights=weights)
-        extra,reports=collect_tetris(a,tm,root_seed+1000,a.tetris_roots)
+        extra,reports=collect_tetris(a,tm,root_seed+5000,a.tetris_roots)
         new.extend(extra);tactical_reports.extend(reports)
         weights=weights|family_weights(tactical_reports)
         if new:tactical_records.append(write_policy(folder/'tactical_replay.pt',new))
@@ -113,6 +109,7 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
     tactical_rows=load_policy_replay(tactical_records) if fraction else []
     if fraction and not tactical_rows:
         print('TACTICAL_EMPTY',slot,round_no,'falling back to battle replay',flush=True)
+    replay_reports=[]
     for iteration in range(a.collections):
         batch_records=[]
         for episode in range(a.games):
@@ -144,6 +141,11 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
         replay=replay[-a.replay_iterations:]
         pools=read_replay([r for chunk in replay for r in chunk],model.canonicalize)
         nb,na,nt=replay_mix(a.train_batch,a.anchor_fraction,fraction if tactical_rows else 0.)
+        returns=np.asarray([r[2] for v in pools.values() for r in v],dtype=np.float64)
+        if not len(returns):raise RuntimeError('No positions in battle replay')
+        replay_reports.append(dict(iteration=iteration,positions={k:len(v) for k,v in pools.items()},
+            batch_mix=dict(battle=nb,anchor=na,tactical=nt),value_mean=float(returns.mean()),
+            value_std=float(returns.std()),value_p05=float(np.quantile(returns,.05)),value_p95=float(np.quantile(returns,.95))))
         model.train()
         totals=np.zeros(3)
         for _ in range(a.updates):
@@ -170,7 +172,7 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
         lineage_updates=old['lineage_updates']+updates,replay=replay,tactical_replay=tactical_records,family_weights=weights)
     atomic_json(folder/'training.json',dict(games=logs,updates=updates,fallback_draws=fallback,
         tactical_positions=len(tactical_rows),tactical_attempts=len(tactical_reports),replay=result['replay'],
-        phase=phase,tactical_fraction=fraction,tactical_replay=tactical_records,family_weights=weights))
+        phase=phase,tactical_fraction=fraction,tactical_replay=tactical_records,family_weights=weights,replay_reports=replay_reports))
     del teacher,opt
     return model,result
 
@@ -216,6 +218,11 @@ def run(a):
     cnn=[] if a.heuristics_only else roster()
     history=[entry(p,f'historical_{i}') for i,p in enumerate(a.historical_az)]
     fixed=HEURISTICS+cnn+history
+    confirmation_extra=[dict(name=f'confirm_cnn_{i}',kind='cnn',path=str(p),sha256=digest(p)) for i,p in enumerate(a.confirm_cnn)]
+    confirmation_extra += [entry(p,f'confirm_az_{i}') for i,p in enumerate(a.confirm_az)]
+    used={x['sha256'] for x in cnn+history+[source]}
+    if any(x['sha256'] in used for x in confirmation_extra) or len({x['sha256'] for x in confirmation_extra})!=len(confirmation_extra):raise ValueError('Confirmation-only opponents overlap training roster')
+    confirmation_fixed=fixed+confirmation_extra
     anchors=[]
     anchor_hash=None
     if a.anchor_fraction:
@@ -227,10 +234,18 @@ def run(a):
         del bank,m
         if not anchors:raise ValueError('Empty historical replay')
     tactical=Bank(a.tactical_bank) if a.tactical_bank else None
+    holdout=Bank(a.tactical_confirm_bank) if a.tactical_confirm_bank else tactical
+    if a.tactical_confirm_bank:
+        if tactical is None:raise ValueError('Confirmation bank requires training bank')
+        train_keys={k for m in tactical.meta if m['split'] in ('train','validation') for k in m['keys']}
+        confirm_keys={k for m in holdout.meta if m['split']==a.tactical_confirm_split for k in m['keys']}
+        if train_keys & confirm_keys:raise ValueError('Tactical confirmation roots overlap training/selection')
+        if not confirm_keys:raise ValueError('Empty independent tactical confirmation split')
     identity={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()
-        if k not in ('resume','rounds','historical_az')}
+        if k not in ('resume','rounds','historical_az','confirm_cnn','confirm_az')}
     identity.update(source=source,cnn=cnn,historical=history,anchor_manifest=anchor_hash,
-        tactical_signature=tactical.signature() if tactical else None)
+        tactical_signature=tactical.signature() if tactical else None,
+        tactical_confirm_signature=holdout.signature() if holdout else None,confirmation_extra=confirmation_extra)
     if not a.resume:a.output.mkdir(parents=True,exist_ok=False)
     with writer_lock(a.output/'writer.lock'):
         state_path=a.output/'population.json'
@@ -298,9 +313,9 @@ def run(a):
         for item in [dict(entry=source)]+state['archive']+state['tactical_archive']:
             if any(x['entry']['sha256']==item['entry']['sha256'] for x in result):continue
             model=load_entry(item['entry'],a.device)
-            result.append(evaluate_member(a,model,item,fixed,a.output/f"confirmation_{item['entry']['name']}.json",confirmation=True))
-            if tactical and a.tactical_validation_roots:
-                result[-1]['heldout_tactical_success']=tactical_validation(a,model,tactical,a.output/f"confirmation_tactical_{item['entry']['name']}.json",a.confirm_seed,'test')
+            result.append(evaluate_member(a,model,item,confirmation_fixed,a.output/f"confirmation_{item['entry']['name']}.json",confirmation=True))
+            if holdout and a.tactical_validation_roots:
+                result[-1]['heldout_tactical_success']=tactical_validation(a,model,holdout,a.output/f"confirmation_tactical_{item['entry']['name']}.json",a.confirm_seed,a.tactical_confirm_split)
             del model
         atomic_json(a.output/'confirmation.json',result)
 
@@ -318,6 +333,10 @@ def main():
     p.add_argument('--offense-fraction',type=float,default=.2);p.add_argument('--offense-threshold',type=float,default=.25)
     p.add_argument('--recovery-fraction',type=float,default=.15);p.add_argument('--recovery-probability',type=float,default=.1)
     p.add_argument('--historical-az',type=Path,nargs='*',default=[])
+    p.add_argument('--confirm-cnn',type=Path,nargs='*',default=[])
+    p.add_argument('--confirm-az',type=Path,nargs='*',default=[])
+    p.add_argument('--tactical-confirm-bank',type=Path)
+    p.add_argument('--tactical-confirm-split',choices=('train','validation','test'),default='test')
     p.add_argument('--selection',choices=('competitive','tactical'),default='competitive')
     p.add_argument('--allocation',choices=('bottom2','ranked321'),default='bottom2')
     p.add_argument('--acquisition-rounds',type=int,default=0)
@@ -342,7 +361,10 @@ def main():
     if a.acquisition_rounds and a.selection=='tactical':p.error('Use scheduled acquisition or all-tactical selection, not both')
     if a.acquisition_rounds and a.tactical_validation_roots<1:p.error('Tactical validation required')
     if a.selection=='tactical' and a.tactical_validation_roots<1:p.error('Tactical validation required')
-    if a.eval_seed==a.confirm_seed:p.error('Distinct selection/confirmation seeds required')
+    if abs(a.eval_seed-a.confirm_seed)<max(a.eval_episodes,a.confirm_episodes):p.error('Distinct selection/confirmation seed ranges required')
+    if not a.tactical_confirm_bank and a.tactical_confirm_split!='test':p.error('Use test split unless a separate confirmation bank is supplied')
+    if max(a.tactical_roots,a.tetris_roots)>=5000:p.error('Tactical seed allocation requires fewer than 5000 roots per family')
+    if a.tactical_validation_roots<0:p.error('Invalid tactical validation budget')
     torch.set_num_threads(a.threads);run(a)
 
 if __name__=='__main__':main()
