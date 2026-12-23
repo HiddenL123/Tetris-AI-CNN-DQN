@@ -59,7 +59,9 @@ def match(a,first,second,seed,profile,*,search_seats=(),record_seats=(),explore=
                         widen_k=a.widen_k,widen_alpha=a.widen_alpha,
                         noise=a.noise if explore else 0.,noise_alpha=a.noise_alpha,
                         temperature=a.temperature if explore and turns[i]<a.explore_pieces else 0.,
-                        value_mode=a.value_mode,value_scale=a.value_scale,value_bias=a.value_bias)
+                        value_mode=a.value_mode,value_scale=a.value_scale,value_bias=a.value_bias,
+                        guide=getattr(a,'guide',None),guide_weight=getattr(a,'guide_weight',0.),
+                        fresh_root=getattr(a,'fresh_root',False))
                     reports[i].append(info)
                 else:
                     p,_=m.evaluate(b,trackers[i],moves);k=int(p.argmax())
@@ -114,7 +116,9 @@ def match(a,first,second,seed,profile,*,search_seats=(),record_seats=(),explore=
             mean_elapsed_ms=float(np.mean(times[i])) if times[i] else 0.,
             mean_root_value=float(np.mean([x['root_value'] for x in r])) if r else None,
             search_changed_fraction=float(np.mean([x['selected']!=x['baseline'] for x in r])) if r else None,
-            mean_visited_actions=float(np.mean([x['visited_actions'] for x in r])) if r else None))
+            mean_visited_actions=float(np.mean([x['visited_actions'] for x in r])) if r else None,
+            guide_disagreement=float(np.mean([x['az_prior_best']!=x['expert_prior_best'] for x in r if x.get('az_prior_best') is not None])) if any(x.get('az_prior_best') is not None for x in r) else None,
+            guide_overrides_both=float(np.mean([x['overrides_both'] for x in r if x.get('overrides_both') is not None])) if any(x.get('overrides_both') is not None for x in r) else None))
     return rows[0]+rows[1],details
 
 def offense_groups(rows,recovery=False,threshold=.25,window=7):
