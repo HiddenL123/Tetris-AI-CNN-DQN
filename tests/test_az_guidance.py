@@ -2,10 +2,12 @@
 import copy
 import random
 import unittest
+from types import SimpleNamespace
 import numpy as np
 import torch
 from tetris_ai.az_guidance import mix_prior,ChampionGuide
 from tetris_ai.az_search import Session,choose
+from tetris_ai.az_population import match
 from tetris_ai.dynamic_policy import legal_moves
 from tetris_ai.bag_search import PublicBagTracker
 from tetris_ai.multiplayer import VersusBoard
@@ -51,5 +53,27 @@ class GuidanceTests(unittest.TestCase):
                 guide=guide,guide_weight=.25,fresh_root=True)
             self.assertEqual(i,j);np.testing.assert_array_equal(visits,other)
             self.assertEqual(rr['reroot_match'],0)
+
+    def test_guided_collection_independent_greedy_selection(self):
+        engine()
+        torch.set_num_threads(1)
+        m=TinyPolicy().eval()
+        guide=ChampionGuide.__new__(ChampionGuide)
+        guide.model=FakeDQN().eval().requires_grad_(False);guide.temperature=.15
+        args=SimpleNamespace(cap=4,depth=2,simulations=4,batch_leaves=2,cpuct=4.,
+            widen_k=6.,widen_alpha=.5,noise=0.,noise_alpha=.15,temperature=0.,
+            explore_pieces=0,value_mode='network',value_scale=1.,value_bias=0.,
+            guide=guide,guide_weight=.5)
+        rows,games=match(args,m,'balanced',31,'balanced',search_seats=(0,),record_seats=(0,),explore=True)
+        self.assertTrue(rows)
+        self.assertTrue(all(int(r['visits'].sum())==4 for r in rows))
+        self.assertIsNotNone(games[0]['guide_disagreement'])
+        _,guided=match(args,m,'balanced',31,'balanced')
+        args.guide=None;args.guide_weight=0.
+        _,plain=match(args,m,'balanced',31,'balanced')
+        for k in ('outcome','pieces','generated','sent','tsd','tetris','peak_holes'):
+            self.assertEqual(guided[0][k],plain[0][k])
+        self.assertIsNone(guided[0]['guide_disagreement'])
+        self.assertIsNone(plain[0]['guide_disagreement'])
 
 if __name__=='__main__':unittest.main()
