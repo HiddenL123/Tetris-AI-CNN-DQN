@@ -23,6 +23,7 @@ from rl.run_az import write_game,read_game,summary,objective
 from tetris_ai.az_population import RATES,load_entry,match,rank_key,choose_donors,replay_mix,offense_groups
 from tetris_ai.az_replay import write_policy,load_policy_replay
 from tetris_ai.az_value import MODES,shaped_target
+from tetris_ai.az_guidance import ChampionGuide
 from tetris_ai.collection_io import writer_lock
 from tetris_ai.dynamic_policy import save_model,pack_batch
 from tetris_ai.rating import digest
@@ -134,7 +135,9 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
                 if not subset:continue
                 g=details[s]
                 meta=dict(seed=seed,slot=slot,round=round_no,iteration=iteration,teacher_sha256=teacher_entry['sha256'],
-                    opponent=opponent['name'],opponent_category=category,**{k:v for k,v in g.items() if k!='seed'})
+                    opponent=opponent['name'],opponent_category=category,
+                    guide_sha256=a.guide_sha256,guide_weight=a.guide_weight,guide_temperature=a.guide_temperature,
+                    **{k:v for k,v in g.items() if k!='seed'})
                 for kind,group in offense_groups(subset,bool(recovery),a.offense_threshold,a.offense_window).items():
                     path=folder/f'game_{iteration:03d}_{episode:03d}_{s}_{kind}.npz'
                     write_game(path,group,meta|{'replay_category':kind})
@@ -170,7 +173,8 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
     path=folder/'model.pth'
     model.value_target_mode=a.value_target_mode
     save_model(path,model,dict(round=round_no,slot=slot,rate=old['rate'],parent=old['entry']['sha256'],value_target_mode=a.value_target_mode,
-        teacher=teacher_entry['sha256'],lineage_updates=old['lineage_updates']+updates))
+        teacher=teacher_entry['sha256'],lineage_updates=old['lineage_updates']+updates,
+        guide_sha256=a.guide_sha256,guide_weight=a.guide_weight,guide_temperature=a.guide_temperature))
     e=entry(path,f'round{round_no:03d}_slot{slot}')
     state=folder/'optimizer.pt'
     atomic_torch(state,dict(optimizer=opt.state_dict(),weight_sha256=e['sha256']))
@@ -178,7 +182,9 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
         lineage_updates=old['lineage_updates']+updates,replay=replay,tactical_replay=tactical_records,family_weights=weights)
     atomic_json(folder/'training.json',dict(games=logs,updates=updates,fallback_draws=fallback,
         tactical_positions=len(tactical_rows),tactical_attempts=len(tactical_reports),replay=result['replay'],
-        phase=phase,tactical_fraction=fraction,tactical_replay=tactical_records,family_weights=weights,replay_reports=replay_reports))
+        phase=phase,tactical_fraction=fraction,tactical_replay=tactical_records,family_weights=weights,replay_reports=replay_reports,
+        guide_sha256=a.guide_sha256,guide_weight=a.guide_weight,guide_temperature=a.guide_temperature,
+        teacher_summary=summary(logs)))
     del teacher,opt
     return model,result
 
@@ -222,6 +228,13 @@ def tactical_validation(a,model,bank,folder,seed,split='validation'):
 def run(a):
     engine()
     source=entry(a.source,'source')
+    guide_hash=digest(a.guide_champion) if a.guide_champion else None
+    guide=ChampionGuide(a.guide_champion,a.device,a.guide_temperature) if a.guide_champion else None
+    # Runtime model object must never enter the JSON resume protocol.
+    # The original namespace is used for independent, unguided evaluation.
+    train_args=copy.copy(a)
+    train_args.guide=guide
+    train_args.guide_sha256=guide_hash
     cnn=[] if a.heuristics_only else roster()
     history=[entry(p,f'historical_{i}') for i,p in enumerate(a.historical_az)]
     fixed=HEURISTICS+cnn+history
@@ -251,6 +264,7 @@ def run(a):
     identity={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()
         if k not in ('resume','rounds','historical_az','confirm_cnn','confirm_az')}
     identity.update(source=source,cnn=cnn,historical=history,anchor_manifest=anchor_hash,
+        guide_sha256=guide_hash,guide_scope='collection_root_only' if guide else 'none',
         tactical_signature=tactical.signature() if tactical else None,
         tactical_confirm_signature=holdout.signature() if holdout else None,confirmation_extra=confirmation_extra)
     if not a.resume:a.output.mkdir(parents=True,exist_ok=False)
@@ -280,7 +294,7 @@ def run(a):
             historical=history+[source]+[x['entry'] for x in state['archive']]
             members=[]
             for slot,old in enumerate(state['members'],1):
-                model,item=train_slot(a,slot,old,teacher,tactical_teacher,pop,historical,cnn,anchors,tactical,folder/f'slot{slot}',r,phase)
+                model,item=train_slot(train_args,slot,old,teacher,tactical_teacher,pop,historical,cnn,anchors,tactical,folder/f'slot{slot}',r,phase)
                 item=evaluate_member(a,model,item,fixed,folder/f'slot{slot}'/'selection.json')
                 if tactical and a.tactical_validation_roots:
                     item['tactical_success']=tactical_validation(a,model,tactical,folder/f'slot{slot}'/'tactical_validation.json',a.eval_seed)
@@ -330,6 +344,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     search_args(p);tactical_args(p)
     p.add_argument('--source',required=True,type=Path);p.add_argument('--output',required=True,type=Path)
+    p.add_argument('--guide-champion',type=Path,help='Frozen DQN checkpoint for collection root priors only')
+    p.add_argument('--guide-weight',type=float,default=.5)
+    p.add_argument('--guide-temperature',type=float,default=.15)
     p.add_argument('--rounds',type=int,default=8);p.add_argument('--screen-rounds',type=int,default=1)
     p.add_argument('--collections',type=int,default=5);p.add_argument('--games',type=int,default=6)
     p.add_argument('--updates',type=int,default=50);p.add_argument('--train-batch',type=int,default=32)
@@ -358,6 +375,9 @@ def main():
     p.add_argument('--confirm-seed',type=int,default=12400000)
     p.add_argument('--heuristics-only',action='store_true');p.add_argument('--resume',action='store_true')
     a=p.parse_args()
+    if not np.isfinite([a.guide_weight,a.guide_temperature]).all() or not 0<=a.guide_weight<=1 or a.guide_temperature<=0:p.error('Invalid DQN guide settings')
+    if a.guide_champion and not a.guide_weight:p.error('Guide champion requires positive guide weight')
+    if not a.guide_champion:a.guide_weight=0.
     if min(a.offense_window,a.rounds,a.screen_rounds,a.collections,a.games,a.updates,a.train_batch,a.replay_iterations,
         a.eval_episodes,a.confirm_episodes,a.cap,a.eval_cap,a.confirm_cap,a.threads)<1:p.error('Positive budgets required')
     if a.collections>=100 or a.games>=100:p.error('Collection budgets exceed unique seed allocation')
