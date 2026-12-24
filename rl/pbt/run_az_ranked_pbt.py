@@ -247,7 +247,7 @@ def tactical_validation(a,model,bank,folder,seed,split='validation'):
     atomic_json(folder,result)
     return result['macro_success']
 
-def run(a):
+def run(a, *, on_round=None):
     engine()
     source=entry(a.source,'source')
     guide_hash=digest(a.guide_champion) if a.guide_champion else None
@@ -353,6 +353,10 @@ def run(a):
             state=dict(identity=identity,completed=r,members=next_members,archive=archive,tactical_archive=tactical_archive,last_population=members)
             atomic_json(state_path,state)
             print('ROUND_COMMITTED',r,'ranked',[i+1 for i in ranked],'archive',[(x['entry']['name'],x['score']) for x in archive],flush=True)
+            # Optional synchronous durable checkpoint hook. False pauses before the next round.
+            # It is operational only: no changes to the saved training identity or ranking.
+            if on_round is not None and on_round(state) is False and r < a.rounds:
+                return
         # Independent confirmation seed stream, no training/selection from these results.
         result=[]
         for item in [dict(entry=source)]+state['archive']+state['tactical_archive']:
