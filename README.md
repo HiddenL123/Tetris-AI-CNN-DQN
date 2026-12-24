@@ -1,5 +1,8 @@
 # Multiplayer Tetris CNN
 
+Runpod preparation for the Guide50 Round 3 resume: [cloud migration and unattended training](docs/runpod_cloud.md).
+The cloud tools package verified artifacts, supervise an already-approved Pod and download results; they do not provision resources.
+
 Current tactical experiment: [V7.1 trajectory acquisition and learning-rate comparison](docs/autonomous_curriculum_v71.md), launched with `python -m scripts.run_curriculum_v71 --execute`. Prior [V7 autonomous construction pilot](docs/autonomous_curriculum_v7.md) remains available. Prior [matched APP curriculum comparison](docs/app_curriculum_comparison.md) remains available.
 
 Train the small win forecast with `python -m evaluation.win_probability --output logs/new-win-forecast`.

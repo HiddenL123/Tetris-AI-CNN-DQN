@@ -8,6 +8,8 @@ import argparse
 import copy
 import json
 import random
+import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +30,8 @@ from tetris_ai.collection_io import writer_lock
 from tetris_ai.dynamic_policy import save_model,pack_batch
 from tetris_ai.rating import digest
 from tetris_ai.rules import PROFILES
+from tetris_ai.portable_paths import normalize_paths
+from tetris_ai.replay_cache import ReplayCache
 
 HEURISTICS=[dict(name=n,kind='heuristic') for n in ('balanced','aggressive','defensive')]
 
@@ -57,12 +61,14 @@ def sample_battle(rng,pools,n,offense,recovery):
         result.extend(rng.choices(pool,k=count))
     return result,fallback
 
-def read_replay(records,canonicalize,recovery_weight=0.,value_target_mode='base'):
+def read_replay(records,canonicalize,recovery_weight=0.,value_target_mode='base',cache=None):
     pools={k:[] for k in ('normal','offense','recovery')}
     for item in records:
         path=Path(item['path'])
         if digest(path)!=item['sha256']:raise ValueError('Changed replay shard '+str(path))
-        rows,_=read_game(path,canonicalize)
+        key=(item['sha256'],canonicalize,recovery_weight,value_target_mode)
+        decoded=(cache.get(key,lambda:read_game(path,canonicalize)) if cache is not None else read_game(path,canonicalize))
+        rows,_=decoded
         if len(rows)!=item['positions']:raise ValueError('Replay length mismatch')
         if value_target_mode!='base':rows=[(enc,p,shaped_target(z,enc[0],recovery_weight,value_target_mode)) for enc,p,z in rows]
         pools[item['category']].extend(rows)
@@ -116,8 +122,10 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
     tactical_rows=load_policy_replay(tactical_records) if fraction else []
     if fraction and not tactical_rows:
         print('TACTICAL_EMPTY',slot,round_no,'falling back to battle replay',flush=True)
-    replay_reports=[]
+    replay_reports=[];optimizer_metrics=[]
+    cache=ReplayCache(int(os.environ.get('TETRIS_REPLAY_CACHE_MB','0')))
     for iteration in range(a.collections):
+        collection_started=time.perf_counter()
         batch_records=[]
         for episode in range(a.games):
             seed=a.seed+round_no*1000000+slot*10000+iteration*100+episode
@@ -151,7 +159,10 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
             if not selfplay:del other
         replay.append(batch_records)
         replay=replay[-a.replay_iterations:]
-        pools=read_replay([r for chunk in replay for r in chunk],model.canonicalize,model.recovery_weight,a.value_target_mode)
+        collection_seconds=time.perf_counter()-collection_started
+        replay_started=time.perf_counter()
+        pools=read_replay([r for chunk in replay for r in chunk],model.canonicalize,model.recovery_weight,a.value_target_mode,cache=cache)
+        replay_seconds=time.perf_counter()-replay_started
         nb,na,nt=replay_mix(a.train_batch,a.anchor_fraction,fraction if tactical_rows else 0.)
         returns=np.asarray([r[2] for v in pools.values() for r in v],dtype=np.float64)
         if not len(returns):raise RuntimeError('No positions in battle replay')
@@ -160,6 +171,7 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
             value_std=float(returns.std()),value_p05=float(np.quantile(returns,.05)),value_p95=float(np.quantile(returns,.95))))
         model.train()
         totals=np.zeros(3)
+        update_started=time.perf_counter()
         for _ in range(a.updates):
             rows,missing=sample_battle(rng,pools,nb,a.offense_fraction,a.recovery_fraction)
             fallback+=missing
@@ -171,6 +183,12 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
             if not torch.isfinite(loss):raise FloatingPointError('Nonfinite V2.1 objective')
             loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.)
             opt.step();updates+=1;totals+=np.asarray([float(x.detach()) for x in (loss,pol,val)])
+        optimizer_metrics.append(dict(iteration=iteration,loss=float(totals[0]/a.updates),
+            policy_loss=float(totals[1]/a.updates),value_loss=float(totals[2]/a.updates),
+            collection_seconds=collection_seconds,replay_seconds=replay_seconds,
+            update_seconds=time.perf_counter()-update_started,actual_updates=a.updates))
+        atomic_json(folder/'progress.json',dict(iteration=iteration,updates=updates,
+            teacher_summary=summary(logs),optimizer_metrics=[optimizer_metrics[-1]]))
         print('TRAIN',round_no,slot,iteration+1,'/',a.collections,'loss', (totals/a.updates).tolist(),flush=True)
         del pools
     model.eval()
@@ -188,7 +206,7 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
         tactical_positions=len(tactical_rows),tactical_attempts=len(tactical_reports),replay=result['replay'],
         phase=phase,tactical_fraction=fraction,tactical_replay=tactical_records,family_weights=weights,replay_reports=replay_reports,
         guide_sha256=a.guide_sha256,guide_weight=a.guide_weight,guide_temperature=a.guide_temperature,
-        teacher_summary=summary(logs)))
+        teacher_summary=summary(logs),optimizer_metrics=optimizer_metrics))
     del teacher,opt
     return model,result
 
@@ -275,8 +293,8 @@ def run(a):
     with writer_lock(a.output/'writer.lock'):
         state_path=a.output/'population.json'
         if a.resume:
-            state=json.loads(state_path.read_text())
-            if state['identity']!=identity:raise ValueError('Resume protocol changed')
+            state=normalize_paths(json.loads(state_path.read_text()))
+            if state['identity']!=normalize_paths(identity):raise ValueError('Resume protocol changed')
         else:
             model=load_entry(source,a.device)
             base=dict(entry=source,state=None,state_sha256=None,rate=1e-6,lineage_updates=0,replay=[])
@@ -346,7 +364,7 @@ def run(a):
             del model
         atomic_json(a.output/'confirmation.json',result)
 
-def main():
+def parse_args(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     search_args(p);tactical_args(p)
     p.add_argument('--source',required=True,type=Path);p.add_argument('--output',required=True,type=Path)
@@ -380,7 +398,7 @@ def main():
     p.add_argument('--seed',type=int,default=11300000);p.add_argument('--eval-seed',type=int,default=12300000)
     p.add_argument('--confirm-seed',type=int,default=12400000)
     p.add_argument('--heuristics-only',action='store_true');p.add_argument('--resume',action='store_true')
-    a=p.parse_args()
+    a=p.parse_args(argv)
     if not np.isfinite([a.guide_weight,a.guide_temperature]).all() or not 0<=a.guide_weight<=1 or a.guide_temperature<=0:p.error('Invalid DQN guide settings')
     if a.guide_champion and not a.guide_weight:p.error('Guide champion requires positive guide weight')
     if not a.guide_champion:a.guide_weight=0.
@@ -400,6 +418,10 @@ def main():
     if not a.tactical_confirm_bank and a.tactical_confirm_split!='test':p.error('Use test split unless a separate confirmation bank is supplied')
     if max(a.tactical_roots,a.tetris_roots)>=5000:p.error('Tactical seed allocation requires fewer than 5000 roots per family')
     if a.tactical_validation_roots<0:p.error('Invalid tactical validation budget')
+    return a
+
+def main():
+    a=parse_args()
     torch.set_num_threads(a.threads);run(a)
 
 if __name__=='__main__':main()

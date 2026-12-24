@@ -1,0 +1,17 @@
+{
+  "pod_id": "REPLACE-POD-ID",
+  "network_volume_id": "REPLACE-NETWORK-VOLUME-ID",
+  "mount_path": "/workspace",
+  "repository": "/workspace/tetris/work",
+  "export_store": "/workspace/tetris/exports",
+  "experiment": "logs/az-v21-pbt-guide50",
+  "expected_completed": 2,
+  "rounds": 8,
+  "billing_started_at": "REPLACE-WITH-UTC-TIMESTAMP",
+  "hard_deadline": "REPLACE-WITH-UTC-TIMESTAMP",
+  "max_runtime_seconds": 86400,
+  "budget_usd": 0,
+  "hourly_rate_ceiling": 0,
+  "shutdown_reserve_seconds": 600,
+  "backup_interval_seconds": 300
+}

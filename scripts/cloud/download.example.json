@@ -1,0 +1,8 @@
+{
+  "endpoint": "https://s3api-REPLACE-DATACENTER.runpod.io",
+  "region": "REPLACE-DATACENTER",
+  "bucket": "REPLACE-NETWORK-VOLUME-ID",
+  "prefix": "tetris/exports",
+  "profile": "runpod-s3",
+  "destination": "C:/Users/deant/Desktop/Tetris-cloud-results"
+}

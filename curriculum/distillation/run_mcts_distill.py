@@ -213,7 +213,8 @@ def load_bank(folder):
     if protocol['schema']!=1 or not manifest['complete']:raise ValueError('Incomplete bank')
     splits={k:[] for k in SPLITS};seeds=set();paths=set()
     for g in manifest['games']:
-        p=folder/g['file']
+        from tetris_ai.portable_paths import relative_path
+        p=folder/relative_path(g['file'])
         if g['file'] in paths or g['seed'] in seeds or digest(p)!=g['sha256']:raise ValueError('Bank identity mismatch')
         paths.add(g['file']);seeds.add(g['seed'])
         rows,game=read_game(p)
