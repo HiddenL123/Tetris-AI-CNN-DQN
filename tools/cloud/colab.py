@@ -15,7 +15,6 @@ from .bundle import resume_arguments, references
 from .common import atomic_json, inside, sha256, verify_files
 from .export import snapshot
 from tetris_ai.portable_paths import normalize_paths, relative_path
-from tetris_ai.collection_io import writer_lock
 
 MANIFEST = 'colab-manifest.json'
 
@@ -200,12 +199,16 @@ def main():
     sub=p.add_subparsers(dest='action',required=True)
     q=sub.add_parser('pack');q.add_argument('--bundle',type=Path,required=True);q.add_argument('--destination',type=Path,required=True)
     q=sub.add_parser('restore');q.add_argument('--store',type=Path,required=True);q.add_argument('--destination',type=Path,required=True);q.add_argument('--initial',type=Path,required=True);q.add_argument('--initial-sha')
+    q=sub.add_parser('unpack');q.add_argument('--archive',type=Path,required=True);q.add_argument('--destination',type=Path,required=True);q.add_argument('--sha256',required=True)
     q=sub.add_parser('train');q.add_argument('--root',type=Path,required=True);q.add_argument('--store',type=Path,required=True);q.add_argument('--rounds',type=int,default=9);q.add_argument('--session-rounds',type=int,default=1)
     a=p.parse_args()
     if a.action=='pack':
         path=pack(a.bundle,a.destination);print(path,sha256(path))
     elif a.action=='restore':
         meta=restore_latest(a.store,a.destination,a.initial,a.initial_sha)
+        print('RESTORED_ROUND',meta['completed'],'final',meta['final'])
+    elif a.action=='unpack':
+        meta=restore_zip(a.archive,a.destination,a.sha256)
         print('RESTORED_ROUND',meta['completed'],'final',meta['final'])
     else:
         if min(a.rounds,a.session_rounds)<1:p.error('Positive round limits required')
