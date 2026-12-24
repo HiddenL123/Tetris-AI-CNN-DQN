@@ -209,3 +209,38 @@ Interrupted arms restart. Optional --arms selects a subset; --full-panel
 adds the archived CNN roster in a separate output directory. The runner
 logs model disagreement and decisions overriding both root preferences.
 Local CUDA/native integration tests remain to be run.
+
+## Guide50 ranked PBT
+
+December 23 matched fresh-root results (36 heuristic-panel games):
+control 14–3–19, generated APP .3002, sent .2476; Guide50 25–0–11,
+generated .3364, sent .2768, TSD/100 1.044, peak holes 9.19.
+Use .50 root mixture, DQN softmax temperature .15, 64 simulations,
+zero random root noise and deterministic selection. Freeze the DQN
+expert and the round's archived AZ teacher. Only the AZ learners
+receive optimizer updates. Independent selection and confirmation
+remain unguided greedy; tactical collection also receives the expert
+if enabled, but tactical validation stays greedy. Model hashes and
+expert settings are pinned in the protocol and replay provenance.
+No automatic official champion promotion. New output directory required.
+
+```powershell
+$source = "logs/az-v2-stabilized01/model_iter0009.pth"
+$champion = "best_models/opens_recovery_20000/model.pth"
+python -u -B -m rl.pbt.run_az_ranked_pbt --source $source --guide-champion $champion --guide-weight 0.5 --guide-temperature 0.15 --rounds 8 --screen-rounds 2 --collections 5 --games 6 --updates 50 --simulations 64 --noise 0 --temperature 0 --explore-pieces 0 --output logs/az-v21-pbt-guide50
+```
+
+Requires local historical CNN roster and complete anchor bank at the
+existing default logs/mcts-distill-v14-bank. First two rounds retain all
+six learners for LR screening, then bottom two inherit top two at the
+end of round two and subsequent rounds. Default 8 rounds = 12,000
+attempted gradient updates across slots, 1,440 collection games plus
+independent selection and confirmation games. Both self-play seats may
+contribute positions. The round's teacher is chosen from the independent
+competitive archive. Resume with exactly the same arguments plus
+--resume, optionally extending --rounds; an interrupted round restarts
+with a new attempt directory. Existing output is never overwritten.
+No tactical bank required for this competitive PBT run; retain offensive
+and recovery battle strata. For separate tactical acquisition, provide
+the certified bank and explicit tactical schedule at the beginning of a
+new run. Local tests/training not executed remotely.
