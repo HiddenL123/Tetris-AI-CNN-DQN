@@ -143,6 +143,10 @@ def train_slot(a,slot,old,teacher_entry,tactical_teacher_entry,population,histor
                     write_game(path,group,meta|{'replay_category':kind})
                     batch_records.append(dict(path=str(path),sha256=digest(path),positions=len(group),category=kind))
                 logs.append(meta)
+            g=details[seat]
+            print('COLLECT',round_no,slot,iteration+1,episode+1,'/',a.games,
+                  category,g['outcome'],'pieces',g['pieces'],
+                  'generated_app',round(g['generated']/max(1,g['pieces']),4),flush=True)
             del rows
             if not selfplay:del other
         replay.append(batch_records)
@@ -299,6 +303,7 @@ def run(a):
                 if tactical and a.tactical_validation_roots:
                     item['tactical_success']=tactical_validation(a,model,tactical,folder/f'slot{slot}'/'tactical_validation.json',a.eval_seed)
                 del model
+                print('SELECT',r,slot,'rate',item['rate'],'score',item['score'],'summary',json.dumps(item['summary']),flush=True)
                 members.append(item)
             # Competition ranks exactly as DQN PBT. Acquisition mode permits lower competitive strength.
             def key(i):
@@ -329,6 +334,7 @@ def run(a):
             atomic_json(folder/'round.json',dict(phase=phase,teacher=teacher,tactical_teacher=tactical_teacher,ranked=[i+1 for i in ranked],copies=copies,members=members,archive=archive,tactical_archive=tactical_archive))
             state=dict(identity=identity,completed=r,members=next_members,archive=archive,tactical_archive=tactical_archive,last_population=members)
             atomic_json(state_path,state)
+            print('ROUND_COMMITTED',r,'ranked',[i+1 for i in ranked],'archive',[(x['entry']['name'],x['score']) for x in archive],flush=True)
         # Independent confirmation seed stream, no training/selection from these results.
         result=[]
         for item in [dict(entry=source)]+state['archive']+state['tactical_archive']:
