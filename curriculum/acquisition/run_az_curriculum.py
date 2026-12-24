@@ -96,7 +96,8 @@ def rollout(a,model,root,seed,*,search=True):
                 k,moves,visits,_=choose(b,t,model,session,moves=moves,seed=search_rng.getrandbits(64),
                     depth=a.depth,simulations=a.simulations,batch=a.batch_leaves,cpuct=a.cpuct,
                     widen_k=a.widen_k,widen_alpha=a.widen_alpha,noise=0.,
-                    value_mode=a.value_mode,value_scale=a.value_scale,value_bias=a.value_bias)
+                    value_mode=a.value_mode,value_scale=a.value_scale,value_bias=a.value_bias,
+                    guide=getattr(a,'guide',None),guide_weight=getattr(a,'guide_weight',0.))
                 rows.append((encode_board(b,t,moves,model.canonicalize),visits.astype(np.float32)/visits.sum()))
             else:
                 p,_=model.evaluate(b,t,moves);k=int(p.argmax())
